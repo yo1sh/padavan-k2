@@ -1,4 +1,4 @@
-name: Build Custom Hiboy Padavan (AL-TAMAYUZ-NET + Blue LED + EN + VLAN)
+name: Build Custom Hiboy Padavan (Abu Mazen Purple Edition)
 
 on:
   workflow_dispatch:
@@ -42,113 +42,540 @@ jobs:
           unsquashfs -s orig_rootfs.sqsh | tee sqsh_info.txt
           sudo unsquashfs -d squashfs-root orig_rootfs.sqsh
 
-      - name: Inject Real English UI, MNDP, Blue LED & Editable VLAN Config
+      - name: Build Binaries, Purple Theme, Quick Setup & Config
         run: |
           set -e
 
-          echo "=== 1) Compile & Inject MikroTik Neighbors (mndpd) ==="
+          echo "=== 1) Compile mndpd & quickweb (Port 88 Quick Setup Server) ==="
           GCC=$(find /opt/toolchain -name "mipsel-linux-uclibc-gcc" | head -n 1)
           echo "Using compiler: $GCC"
           "$GCC" -Os -s mndpd.c -o mndpd
           sudo cp mndpd squashfs-root/usr/sbin/mndpd
           sudo chmod 755 squashfs-root/usr/sbin/mndpd
 
-          echo "=== 2) Force 100% Real English UI (Download official EN dict & overwrite all dicts) ==="
+          cat << 'CEOF' > quickweb.c
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <unistd.h>
+          #include <signal.h>
+          #include <sys/socket.h>
+          #include <netinet/in.h>
+          #include <sys/time.h>
+
+          static void sanitize(char *s) {
+              char *p = s, *q = s;
+              while (*p) {
+                  char c = *p++;
+                  if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+                      c == '-' || c == '=' || c == '&' || c == '%' || c == '+') {
+                      *q++ = c;
+                  }
+              }
+              *q = '\0';
+          }
+
+          int main(void) {
+              int srv, cli, opt = 1;
+              struct sockaddr_in addr;
+              struct timeval tv;
+              char buf[2048], qs[1024], out[1024];
+
+              signal(SIGPIPE, SIG_IGN);
+              srv = socket(AF_INET, SOCK_STREAM, 0);
+              if (srv < 0) return 1;
+              setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+              memset(&addr, 0, sizeof(addr));
+              addr.sin_family = AF_INET;
+              addr.sin_addr.s_addr = INADDR_ANY;
+              addr.sin_port = htons(88);
+              if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) < 0) return 1;
+              if (listen(srv, 8) < 0) return 1;
+
+              while (1) {
+                  cli = accept(srv, NULL, NULL);
+                  if (cli < 0) continue;
+                  tv.tv_sec = 3; tv.tv_usec = 0;
+                  setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+                  int n = read(cli, buf, sizeof(buf) - 1);
+                  if (n <= 0) { close(cli); continue; }
+                  buf[n] = '\0';
+
+                  const char *cmd = "/usr/sbin/k2_quick_ui.sh";
+                  qs[0] = '\0';
+                  if (strncmp(buf, "GET /apply?", 11) == 0) {
+                      char *end = strpbrk(buf + 11, " \r\n");
+                      int len = end ? (int)(end - (buf + 11)) : 0;
+                      if (len > (int)sizeof(qs) - 1) len = sizeof(qs) - 1;
+                      if (len > 0) { memcpy(qs, buf + 11, len); qs[len] = '\0'; }
+                      sanitize(qs);
+                      setenv("QUERY_STRING", qs, 1);
+                      cmd = "/usr/sbin/k2_quick_apply.sh";
+                  } else {
+                      setenv("QUERY_STRING", "", 1);
+                  }
+
+                  const char *hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+                  write(cli, hdr, strlen(hdr));
+                  FILE *fp = popen(cmd, "r");
+                  if (fp) {
+                      size_t r;
+                      while ((r = fread(out, 1, sizeof(out), fp)) > 0) {
+                          write(cli, out, r);
+                      }
+                      pclose(fp);
+                  }
+                  close(cli);
+              }
+              return 0;
+          }
+          CEOF
+
+          "$GCC" -Os -s quickweb.c -o quickweb
+          sudo cp quickweb squashfs-root/usr/sbin/quickweb
+          sudo chmod 755 squashfs-root/usr/sbin/quickweb
+
+          echo "=== 2) Real English UI + Remove Remaining Chinese + Purple Theme + Copyright ==="
           sudo python3 - << 'EOF'
           import gzip, os, urllib.request
 
           hdr = urllib.request.urlopen("https://raw.githubusercontent.com/hanwckf/rt-n56u/master/trunk/user/www/dict/EN.header").read()
           ftr = urllib.request.urlopen("https://raw.githubusercontent.com/hanwckf/rt-n56u/master/trunk/user/www/dict/EN.footer").read()
           en_raw = (hdr + b"\n" + ftr).replace(b"ZVMODELVZ", b"PSG1218")
-          print(f"Downloaded official English dict: {len(en_raw)} bytes")
+          en_text = en_raw.decode("utf-8", errors="ignore")
+          # Replace copyright lines in dict
+          new_dict_lines = []
+          for line in en_text.splitlines(True):
+              if line.startswith("footer_copyright=") or line.startswith("Copyright="):
+                  k = line.split("=", 1)[0]
+                  new_dict_lines.append(f"{k}=تم التعديل بواسطة ابن اليمن أبو مازن\n")
+              else:
+                  new_dict_lines.append(line)
+          en_raw = "".join(new_dict_lines).encode("utf-8")
 
-          found = []
           for root, dirs, files in os.walk("squashfs-root", followlinks=False):
               for fn in files:
                   if ".dict" in fn:
-                      found.append(os.path.join(root, fn))
+                      p = os.path.join(root, fn)
+                      if fn.startswith("EN.dict") or fn.startswith("CN.dict"):
+                          if p.endswith(".gz"):
+                              with gzip.open(p, "wb") as f:
+                                  f.write(en_raw)
+                          else:
+                              with open(p, "wb") as f:
+                                  f.write(en_raw)
+                          print("Overwritten dict:", p)
+                      else:
+                          os.remove(p)
 
-          print("Found dict files in firmware:", found)
-          assert found, "No .dict files found in squashfs-root!"
+          # Translate common Hiboy hardcoded Chinese strings in state.js & .asp files
+          cn_map = {
+              "扩展功能": "Extensions",
+              "搭建Web环境": "Web Server",
+              "花生壳内网版": "DDNS",
+              "广告屏蔽功能": "AdBlock",
+              "配置扩展环境": "Extra Env",
+              "网络穿透": "Tunnel",
+              "无线2.4GHz": "Wireless 2.4GHz",
+              "无线5GHz": "Wireless 5GHz",
+              "内部网络": "LAN",
+              "外部网络": "WAN",
+              "防火墙": "Firewall",
+              "系统管理": "Administration",
+              "系统日志": "System Log",
+              "自定义设置": "Customization",
+              "脚本": "Scripts",
+              "网络地图": "Network Map",
+              "应用本页设置": "Apply",
+              "保存": "Save",
+              "重启": "Reboot",
+              "恢复": "Restore",
+          }
 
-          for p in found:
-              bn = os.path.basename(p)
-              if bn.startswith("EN.dict") or bn.startswith("CN.dict"):
-                  if p.endswith(".gz"):
-                      with gzip.open(p, "wb") as f:
-                          f.write(en_raw)
-                  else:
-                      with open(p, "wb") as f:
-                          f.write(en_raw)
-                  print("Overwritten with REAL English:", p)
-              else:
-                  os.remove(p)
-                  print("Removed unused dict:", p)
+          purple_css = """
+          /* === Abu Mazen Calm Purple OpenWrt-Style Theme === */
+          body { background: #f5f3fa !important; color: #261e38 !important; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important; }
+          .wrapper, .container-fluid { background: transparent !important; }
+          .navbar-inner, .header, #TopBanner { background: linear-gradient(135deg, #2d1f4e 0%, #442c78 100%) !important; border: none !important; box-shadow: 0 2px 10px rgba(45,31,78,0.18) !important; }
+          #mainMenu, .well.sidebar-nav, .nav-list, .sidebar { background: #2d1f4e !important; border: none !important; border-radius: 12px !important; padding: 8px !important; }
+          #mainMenu a, .nav-list > li > a { color: #e2daf5 !important; border-radius: 8px !important; text-shadow: none !important; padding: 8px 12px !important; margin: 2px 0 !important; }
+          #mainMenu a:hover, .nav-list > li > a:hover, .nav-list > .active > a { background: #6c47ff !important; color: #ffffff !important; }
+          .box, .well, .tab-content, table.table { background: #ffffff !important; border: 1px solid #e6dff5 !important; border-radius: 12px !important; box-shadow: 0 2px 8px rgba(45,31,78,0.05) !important; }
+          .box-header, th { background: #f3effc !important; color: #2d1f4e !important; border-color: #e6dff5 !important; }
+          .btn-primary, input[type="button"].btn-primary, button.btn-primary { background: #6c47ff !important; border-color: #5b36ec !important; border-radius: 8px !important; color: #fff !important; text-shadow: none !important; }
+          .btn-primary:hover { background: #5834e8 !important; }
+          input, select, textarea { border-radius: 8px !important; border: 1px solid #d5cbed !important; }
+          input:focus, select:focus, textarea:focus { border-color: #6c47ff !important; box-shadow: 0 0 0 2px rgba(108,71,255,0.18) !important; }
+          #abumazen-bar { background: linear-gradient(135deg, #3c266d, #6c47ff); color: #fff; padding: 8px 16px; display: flex; justify-content: space-between; align-items: center; font-size: 14px; border-radius: 0 0 12px 12px; margin-bottom: 10px; }
+          #abumazen-bar a { background: #ffffff; color: #4a28b8 !important; font-weight: 700; padding: 6px 14px; border-radius: 8px; text-decoration: none; box-shadow: 0 2px 6px rgba(0,0,0,0.15); }
+          #abumazen-bar a:hover { background: #efeaff; }
+          #abumazen-footer { text-align: center; padding: 14px; color: #5b4b7a; font-weight: 700; font-size: 13px; border-top: 1px solid #e6dff5; margin-top: 16px; }
+          """
+
+          bar_js = """
+          ;(function(){
+            function injectAbuMazen(){
+              if(document.getElementById('abumazen-bar')) return;
+              var b = document.createElement('div');
+              b.id = 'abumazen-bar';
+              b.dir = 'rtl';
+              b.innerHTML = '<span>تم التعديل بواسطة ابن اليمن أبو مازن</span><a href="http://' + location.hostname + ':88" target="_blank">⚡ البرمجة السريعة (Quick Setup)</a>';
+              if(document.body) document.body.insertBefore(b, document.body.firstChild);
+              var f = document.getElementById('footer') || document.querySelector('.footer');
+              if(f){ f.innerHTML = '<div id="abumazen-footer" dir="rtl">تم التعديل بواسطة ابن اليمن أبو مازن</div>'; }
+              else if(document.body){
+                var nf = document.createElement('div');
+                nf.id = 'abumazen-footer'; nf.dir = 'rtl';
+                nf.textContent = 'تم التعديل بواسطة ابن اليمن أبو مازن';
+                document.body.appendChild(nf);
+              }
+            }
+            if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', injectAbuMazen);
+            else injectAbuMazen();
+          })();
+          """
+
+          for root, dirs, files in os.walk("squashfs-root/www", followlinks=False):
+              for fn in files:
+                  p = os.path.join(root, fn)
+                  if fn in ("main.css", "bootstrap.min.css"):
+                      with open(p, "a", encoding="utf-8", errors="ignore") as f:
+                          f.write("\n" + purple_css + "\n")
+                      print("Injected purple theme into:", p)
+                  elif fn == "state.js":
+                      with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                          txt = f.read()
+                      for k, v in cn_map.items():
+                          txt = txt.replace(k, v)
+                      txt += "\n" + bar_js + "\n"
+                      with open(p, "w", encoding="utf-8") as f:
+                          f.write(txt)
+                      print("Patched state.js with Quick Setup bar, copyright & EN menu.")
+                  elif fn.endswith(".asp"):
+                      try:
+                          with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                              txt = f.read()
+                          changed = False
+                          for k, v in cn_map.items():
+                              if k in txt:
+                                  txt = txt.replace(k, v)
+                                  changed = True
+                          if changed:
+                              with open(p, "w", encoding="utf-8") as f:
+                                  f.write(txt)
+                      except Exception:
+                          pass
           EOF
 
-          echo "=== 3) Bake Default Config + AL-TAMAYUZ-NET + Blue LED + Editable VLAN ==="
+          echo "=== 3) Create VLAN Manager Script (/usr/sbin/k2_apply_vlan.sh) ==="
+          cat << 'VLANEOF' > k2_apply_vlan.sh
+          #!/bin/sh
+          export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+          CONF="/etc/storage/k2_quick.conf"
+          VLAN_MODE="bridge"
+          VLAN_IF="apclii0"
+          VLAN_ID="79"
+          [ -f "$CONF" ] && . "$CONF"
+
+          # Clean previous brvlan if exists
+          if ip link show brvlan >/dev/null 2>&1; then
+            ifconfig brvlan down 2>/dev/null
+            brctl delbr brvlan 2>/dev/null
+          fi
+
+          # Ensure ra0 and rai0 start in br0
+          brctl addif br0 ra0 2>/dev/null
+          brctl addif br0 rai0 2>/dev/null
+
+          if [ "$VLAN_MODE" = "none" ] || [ -z "$VLAN_ID" ]; then
+            exit 0
+          fi
+
+          if ip link show "$VLAN_IF" >/dev/null 2>&1; then
+            vconfig add "$VLAN_IF" "$VLAN_ID" 2>/dev/null
+            ifconfig "${VLAN_IF}.${VLAN_ID}" up 2>/dev/null
+          fi
+
+          if [ "$VLAN_MODE" = "bridge" ]; then
+            brctl addif br0 "${VLAN_IF}.${VLAN_ID}" 2>/dev/null
+          else
+            brctl addbr brvlan 2>/dev/null
+            ifconfig brvlan up 2>/dev/null
+            brctl addif brvlan "${VLAN_IF}.${VLAN_ID}" 2>/dev/null
+            if [ "$VLAN_MODE" = "both" ] || [ "$VLAN_MODE" = "2g" ]; then
+              brctl delif br0 ra0 2>/dev/null
+              brctl addif brvlan ra0 2>/dev/null
+            fi
+            if [ "$VLAN_MODE" = "both" ] || [ "$VLAN_MODE" = "5g" ]; then
+              brctl delif br0 rai0 2>/dev/null
+              brctl addif brvlan rai0 2>/dev/null
+            fi
+          fi
+          VLANEOF
+          sudo cp k2_apply_vlan.sh squashfs-root/usr/sbin/k2_apply_vlan.sh
+          sudo chmod 755 squashfs-root/usr/sbin/k2_apply_vlan.sh
+
+          echo "=== 4) Create Quick Setup Web UI (/usr/sbin/k2_quick_ui.sh) ==="
+          cat << 'UIEOF' > k2_quick_ui.sh
+          #!/bin/sh
+          export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+          NAME=$(nvram get computer_name)
+          [ -z "$NAME" ] && NAME="K2-AP-254"
+          IP=$(nvram get lan_ipaddr)
+          [ -z "$IP" ] && IP="10.0.1.254"
+          DHCP=$(nvram get dhcp_enable_x)
+          [ -z "$DHCP" ] && DHCP="0"
+          RT_SSID=$(nvram get rt_ssid)
+          BASE_SSID=$(echo "$RT_SSID" | sed 's/-2G$//; s/-5G$//')
+          [ -z "$BASE_SSID" ] && BASE_SSID="AL-TAMAYUZ-NET"
+          R2=$(nvram get rt_radio_x)
+          R5=$(nvram get wl_radio_x)
+          RADIOS="both"
+          [ "$R2" = "1" ] && [ "$R5" = "0" ] && RADIOS="2g"
+          [ "$R2" = "0" ] && [ "$R5" = "1" ] && RADIOS="5g"
+
+          VLAN_MODE="bridge"
+          VLAN_IF="apclii0"
+          VLAN_ID="79"
+          [ -f /etc/storage/k2_quick.conf ] && . /etc/storage/k2_quick.conf
+
+          sel() { [ "$1" = "$2" ] && echo "selected"; }
+
+          cat << HTML
+          <!DOCTYPE html>
+          <html lang="ar" dir="rtl">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1">
+          <title>البرمجة السريعة - أبو مازن</title>
+          <style>
+          *{box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Tahoma,sans-serif}
+          body{margin:0;background:#f5f3fa;color:#261e38;padding:16px}
+          .card{max-width:520px;margin:0 auto;background:#fff;border-radius:16px;border:1px solid #e6dff5;box-shadow:0 8px 24px rgba(45,31,78,.08);overflow:hidden}
+          .hdr{background:linear-gradient(135deg,#2d1f4e,#6c47ff);color:#fff;padding:18px 20px;text-align:center}
+          .hdr h1{margin:0;font-size:20px}
+          .hdr p{margin:6px 0 0;font-size:13px;opacity:.9}
+          form{padding:20px}
+          .g{margin-bottom:14px}
+          label{display:block;font-weight:700;font-size:13px;margin-bottom:6px;color:#3c2a63}
+          input,select{width:100%;padding:10px 12px;border:1px solid #d5cbed;border-radius:10px;font-size:14px;background:#fcfbff;color:#261e38}
+          input:focus,select:focus{outline:none;border-color:#6c47ff;box-shadow:0 0 0 3px rgba(108,71,255,.16)}
+          .row{display:flex;gap:10px}
+          .row .g{flex:1}
+          .btn{width:100%;padding:13px;background:#6c47ff;color:#fff;border:none;border-radius:10px;font-size:15px;font-weight:700;cursor:pointer;margin-top:6px}
+          .btn:hover{background:#5834e8}
+          .back{display:block;text-align:center;margin-top:12px;color:#6c47ff;text-decoration:none;font-weight:700;font-size:13px}
+          .ftr{text-align:center;padding:12px;background:#f8f6fd;border-top:1px solid #e6dff5;font-size:12px;color:#5b4b7a;font-weight:700}
+          </style>
+          </head>
+          <body>
+          <div class="card">
+            <div class="hdr">
+              <h1>⚡ البرمجة السريعة — Phicomm K2</h1>
+              <p>وضع AP/Bridge (NAT متوقف) • لمبة زرقاء • MikroTik Neighbors</p>
+            </div>
+            <form method="GET" action="/apply">
+              <div class="g">
+                <label>اسم الجهاز (يظهر في MikroTik Neighbors)</label>
+                <input name="name" value="$NAME" required>
+              </div>
+              <div class="g">
+                <label>اسم شبكة الواي فاي (يُضاف تلقائياً -2G و -5G في الأخير)</label>
+                <input name="ssid" value="$BASE_SSID" required>
+              </div>
+              <div class="row">
+                <div class="g">
+                  <label>عنوان IP المودم</label>
+                  <input name="ip" value="$IP" required>
+                </div>
+                <div class="g">
+                  <label>سيرفر DHCP</label>
+                  <select name="dhcp">
+                    <option value="0" $(sel "$DHCP" "0")>إيقاف DHCP (موصى به)</option>
+                    <option value="1" $(sel "$DHCP" "1")>تشغيل DHCP</option>
+                  </select>
+                </div>
+              </div>
+              <div class="g">
+                <label>عدد بثوث الواي فاي (1 أو 2)</label>
+                <select name="radios">
+                  <option value="both" $(sel "$RADIOS" "both")>بثين (2.4GHz + 5GHz)</option>
+                  <option value="2g" $(sel "$RADIOS" "2g")>بث واحد فقط (2.4GHz)</option>
+                  <option value="5g" $(sel "$RADIOS" "5g")>بث واحد فقط (5GHz)</option>
+                </select>
+              </div>
+              <div class="g">
+                <label>توجيه الواي فاي والفيلان (بفيلان أو LAN بدون فيلان)</label>
+                <select name="vlan_mode">
+                  <option value="none" $(sel "$VLAN_MODE" "none")>بدون فيلان (كل الواي فاي على LAN)</option>
+                  <option value="bridge" $(sel "$VLAN_MODE" "bridge")>فيلان على الجسر بالكامل (apclii0.VLAN في br0)</option>
+                  <option value="both" $(sel "$VLAN_MODE" "both")>فيلان على البثين معاً (2.4G + 5G على VLAN)</option>
+                  <option value="2g" $(sel "$VLAN_MODE" "2g")>فيلان على 2.4G فقط (و 5G على LAN)</option>
+                  <option value="5g" $(sel "$VLAN_MODE" "5g")>فيلان على 5G فقط (و 2.4G على LAN)</option>
+                </select>
+              </div>
+              <div class="row">
+                <div class="g">
+                  <label>رقم الفيلان (VLAN ID)</label>
+                  <input name="vlan_id" value="$VLAN_ID">
+                </div>
+                <div class="g">
+                  <label>واجهة الفيلان (apclii0 أو eth2)</label>
+                  <input name="vlan_if" value="$VLAN_IF">
+                </div>
+              </div>
+              <button class="btn" type="submit">حفظ الإعدادات وإعادة التشغيل</button>
+              <a class="back" href="http://$IP">← العودة للوحة التحكم الكاملة</a>
+            </form>
+            <div class="ftr">تم التعديل بواسطة ابن اليمن أبو مازن</div>
+          </div>
+          </body>
+          </html>
+          HTML
+          UIEOF
+          sudo cp k2_quick_ui.sh squashfs-root/usr/sbin/k2_quick_ui.sh
+          sudo chmod 755 squashfs-root/usr/sbin/k2_quick_ui.sh
+
+          echo "=== 5) Create Quick Setup Apply Handler (/usr/sbin/k2_quick_apply.sh) ==="
+          cat << 'APPEOF' > k2_quick_apply.sh
+          #!/bin/sh
+          export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+
+          get_p() {
+            echo "&$QUERY_STRING&" | sed -n "s/.*&$1=\([^&]*\).*/\1/p" | sed 's/+/ /g; s/%20/ /g; s/%2D/-/g; s/%2E/./g; s/%5F/_/g'
+          }
+
+          NAME=$(get_p name)
+          SSID=$(get_p ssid)
+          IP=$(get_p ip)
+          DHCP=$(get_p dhcp)
+          RADIOS=$(get_p radios)
+          VLAN_MODE=$(get_p vlan_mode)
+          VLAN_ID=$(get_p vlan_id)
+          VLAN_IF=$(get_p vlan_if)
+
+          [ -z "$NAME" ] && NAME="K2-AP-254"
+          [ -z "$SSID" ] && SSID="AL-TAMAYUZ-NET"
+          [ -z "$IP" ] && IP="10.0.1.254"
+          [ -z "$DHCP" ] && DHCP="0"
+          [ -z "$RADIOS" ] && RADIOS="both"
+          [ -z "$VLAN_MODE" ] && VLAN_MODE="bridge"
+          [ -z "$VLAN_IF" ] && VLAN_IF="apclii0"
+
+          nvram set computer_name="$NAME"
+          nvram set lan_ipaddr="$IP"
+          nvram set lan_netmask="255.255.255.0"
+          nvram set lan_proto_x=0
+          nvram set dhcp_enable_x="$DHCP"
+          nvram set sw_mode=3
+          nvram set wan_nat_x=0
+          nvram set fw_enable_x=0
+          nvram set rt_ssid="${SSID}-2G"
+          nvram set wl_ssid="${SSID}-5G"
+          nvram set rt_auth_mode=open
+          nvram set wl_auth_mode=open
+
+          if [ "$RADIOS" = "2g" ]; then
+            nvram set rt_radio_x=1
+            nvram set wl_radio_x=0
+          elif [ "$RADIOS" = "5g" ]; then
+            nvram set rt_radio_x=0
+            nvram set wl_radio_x=1
+          else
+            nvram set rt_radio_x=1
+            nvram set wl_radio_x=1
+          fi
+
+          nvram commit
+
+          cat << CFILE > /etc/storage/k2_quick.conf
+          VLAN_MODE="$VLAN_MODE"
+          VLAN_IF="$VLAN_IF"
+          VLAN_ID="$VLAN_ID"
+          CFILE
+
+          mtd_storage.sh save 2>/dev/null
+
+          cat << HTML
+          <!DOCTYPE html>
+          <html lang="ar" dir="rtl">
+          <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+          <title>تم الحفظ</title>
+          <style>body{font-family:Tahoma,sans-serif;background:#f5f3fa;text-align:center;padding:40px 16px;color:#261e38}.box{max-width:440px;margin:0 auto;background:#fff;padding:28px;border-radius:16px;border:1px solid #e6dff5;box-shadow:0 8px 24px rgba(45,31,78,.08)}h2{color:#5834e8}a{display:inline-block;margin:8px;padding:10px 18px;background:#6c47ff;color:#fff;text-decoration:none;border-radius:8px;font-weight:700}</style>
+          </head>
+          <body><div class="box">
+            <h2>✅ تم حفظ الإعدادات بنجاح!</h2>
+            <p>جاري إعادة تشغيل المودم الآن... انتظر 40 ثانية ثم افتح العنوان الجديد:</p>
+            <p><b>IP:</b> $IP | <b>WiFi:</b> ${SSID}-2G / ${SSID}-5G</p>
+            <a href="http://$IP:88">⚡ البرمجة السريعة</a>
+            <a href="http://$IP">لوحة التحكم الكاملة</a>
+            <p style="margin-top:18px;font-size:12px;color:#5b4b7a"><b>تم التعديل بواسطة ابن اليمن أبو مازن</b></p>
+          </div></body></html>
+          HTML
+
+          (sleep 3 && reboot) >/dev/null 2>&1 &
+          APPEOF
+          sudo cp k2_quick_apply.sh squashfs-root/usr/sbin/k2_quick_apply.sh
+          sudo chmod 755 squashfs-root/usr/sbin/k2_quick_apply.sh
+
+          echo "=== 6) Bake Default Boot Script (/usr/sbin/k2_custom_init.sh) ==="
           cat << 'SCRIPT' > k2_custom_init.sh
           #!/bin/sh
           export PATH=/sbin:/usr/sbin:/bin:/usr/bin
           sleep 25
 
-          if [ "$(nvram get custom_k2_init)" != "3" ]; then
+          if [ "$(nvram get custom_k2_init)" != "4" ]; then
             nvram set preferred_lang=EN
             nvram set sw_mode=3
+            nvram set wan_nat_x=0
+            nvram set fw_enable_x=0
             nvram set lan_ipaddr=10.0.1.254
             nvram set lan_netmask=255.255.255.0
             nvram set lan_proto_x=0
             nvram set dhcp_enable_x=0
-            nvram set rt_ssid="AL-TAMAYUZ-NET"
+            nvram set rt_ssid="AL-TAMAYUZ-NET-2G"
             nvram set rt_auth_mode=open
             nvram set rt_wep_x=0
             nvram set rt_crypto=aes
             nvram set rt_wpa_psk=""
-            nvram set wl_ssid="AL-TAMAYUZ-NET"
+            nvram set rt_radio_x=1
+            nvram set wl_ssid="AL-TAMAYUZ-NET-5G"
             nvram set wl_auth_mode=open
             nvram set wl_wep_x=0
             nvram set wl_crypto=aes
             nvram set wl_wpa_psk=""
+            nvram set wl_radio_x=1
             nvram set wl_channel=36
             nvram set front_led_wan=3
             nvram set computer_name=K2-AP-254
-            nvram set custom_k2_init=3
+            nvram set custom_k2_init=4
             nvram commit
 
-            # Place editable VLAN settings at the top of Web UI -> Customization -> Scripts -> Run After Router Started
-            if ! grep -q "VLAN_ID=" /etc/storage/started_script.sh 2>/dev/null; then
-              cat << 'VEOF' > /tmp/new_started.sh
-          #!/bin/sh
-          ### VLAN Settings (Edit VLAN_IF or VLAN_ID below and click Apply) ###
+            cat << 'CFILE' > /etc/storage/k2_quick.conf
+          VLAN_MODE="bridge"
           VLAN_IF="apclii0"
           VLAN_ID="79"
-          if ip link show "$VLAN_IF" >/dev/null 2>&1; then
-            vconfig add "$VLAN_IF" "$VLAN_ID" 2>/dev/null
-            ifconfig "${VLAN_IF}.${VLAN_ID}" up 2>/dev/null
-            brctl addif br0 "${VLAN_IF}.${VLAN_ID}" 2>/dev/null
-          fi
-
-          VEOF
-              if [ -f /etc/storage/started_script.sh ]; then
-                grep -v '^#!/bin/sh' /etc/storage/started_script.sh >> /tmp/new_started.sh
-              fi
-              mv /tmp/new_started.sh /etc/storage/started_script.sh
-              chmod +x /etc/storage/started_script.sh
-            fi
+          CFILE
 
             mtd_storage.sh save 2>/dev/null
             reboot
             exit 0
           fi
 
+          # Apply VLAN & WiFi bridge rules
+          /usr/sbin/k2_apply_vlan.sh
+
           # Switch front LED from Red to solid Blue on K2 (PSG1218)
           mtk_gpio -d 8 1 2>/dev/null
           mtk_gpio -d 11 0 2>/dev/null
           mtk_gpio -d 10 1 2>/dev/null
 
-          # Start MikroTik Neighbors (MNDP) on every boot
+          # Start MikroTik Neighbors (MNDP) & Quick Setup Web UI (Port 88)
           killall mndpd 2>/dev/null
           /usr/sbin/mndpd &
+          killall quickweb 2>/dev/null
+          /usr/sbin/quickweb &
           SCRIPT
 
           sudo cp k2_custom_init.sh squashfs-root/usr/sbin/k2_custom_init.sh
@@ -217,7 +644,7 @@ jobs:
           else:
               print("Kernel-only uImage header detected; keeping original header intact.")
 
-          out_name = "Hiboy-K2-PSG1218-AL-TAMAYUZ-NET-Custom.trx"
+          out_name = "Hiboy-K2-AbuMazen-Purple-Custom.trx"
           with open(out_name, "wb") as f:
               f.write(hdr)
               f.write(payload)
@@ -231,5 +658,5 @@ jobs:
       - name: Upload Ready Firmware (.trx)
         uses: actions/upload-artifact@v4
         with:
-          name: Hiboy-K2-PSG1218-AL-TAMAYUZ-NET-Custom
-          path: Hiboy-K2-PSG1218-AL-TAMAYUZ-NET-Custom.trx
+          name: Hiboy-K2-AbuMazen-Purple-Custom
+          path: Hiboy-K2-AbuMazen-Purple-Custom.trx
