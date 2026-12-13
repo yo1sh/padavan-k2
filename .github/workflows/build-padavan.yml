@@ -1,1019 +1,873 @@
-name: Build KT Pro Padavan (Final Clean Edition - Abu Mazen)
+name: Build KT K2 Pro Padavan
 
 on:
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-
+    runs-on: ubuntu-24.04
     steps:
-      - name: Checkout Repo
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Tools
+      - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y squashfs-tools u-boot-tools xz-utils wget
+          sudo apt-get install -y squashfs-tools u-boot-tools xz-utils python3 wget curl binutils
 
-      - name: Download Working Hiboy Firmware & Toolchain
+      - name: Download Hiboy firmware, toolchain, and EN dict
         run: |
-          wget -q -O orig.trx "https://github.com/tkkcc/mentohust/raw/master/RT-AC54U-GPIO-1-PSG1218-64M_3.4.3.9-099.trx"
-          wget -q -O toolchain.tar.xz "https://github.com/hanwckf/padavan-toolchain/releases/download/v1.0/mipsel-linux-uclibc.tar.xz"
-          sudo mkdir -p /opt/toolchain
-          sudo tar -xf toolchain.tar.xz -C /opt/toolchain
-          ls -lh orig.trx
+          mkdir -p dl toolchain
+          wget -O dl/hiboy.trx "https://github.com/tkkcc/mentohust/raw/master/RT-AC54U-GPIO-1-PSG1218-64M_3.4.3.9-099.trx"
+          wget -O dl/toolchain.tar.xz "https://github.com/hanwckf/padavan-toolchain/releases/download/v1.0/mipsel-linux-uclibc.tar.xz"
+          tar -xf dl/toolchain.tar.xz -C toolchain
+          wget -O dl/EN.header "https://raw.githubusercontent.com/hanwckf/rt-n56u/master/trunk/user/www/dict/EN.header"
+          wget -O dl/EN.footer "https://raw.githubusercontent.com/hanwckf/rt-n56u/master/trunk/user/www/dict/EN.footer"
+          cat dl/EN.header dl/EN.footer > dl/EN.dict
 
-      - name: Unpack Hiboy SquashFS
+      - name: Compile mndpd and quickweb
         run: |
-          python3 - << 'EOF'
-          with open("orig.trx", "rb") as f:
-              data = f.read()
-          sq_off = data.find(b"hsqs")
-          assert sq_off > 64, "SquashFS magic not found!"
-          with open("hdr.bin", "wb") as f:
-              f.write(data[:64])
-          with open("kernel.bin", "wb") as f:
-              f.write(data[64:sq_off])
-          with open("orig_rootfs.sqsh", "wb") as f:
-              f.write(data[sq_off:])
-          print(f"Original TRX: {len(data)} bytes | Kernel: {sq_off - 64} bytes | SquashFS offset: {sq_off}")
-          EOF
-          unsquashfs -s orig_rootfs.sqsh | tee sqsh_info.txt
-          sudo unsquashfs -d squashfs-root orig_rootfs.sqsh
+          CC=$(find toolchain -name "mipsel-linux-uclibc-gcc" | head -n1)
+          echo "Using compiler: $CC"
 
-      - name: Build KT Pro Clean Edition
-        run: |
-          set -e
-
-          echo "=== 1) Compile mndpd & quickweb (Port 88 KT Arabic Quick Setup) ==="
-          GCC=$(find /opt/toolchain -name "mipsel-linux-uclibc-gcc" | head -n 1)
-          "$GCC" -Os -s mndpd.c -o mndpd
-          sudo cp mndpd squashfs-root/usr/sbin/mndpd
-          sudo chmod 755 squashfs-root/usr/sbin/mndpd
-
-          cat << 'CEOF' > quickweb.c
+          cat << 'EOF' > mndpd_kt.c
           #include <stdio.h>
           #include <stdlib.h>
           #include <string.h>
           #include <unistd.h>
-          #include <signal.h>
+          #include <stdint.h>
+          #include <arpa/inet.h>
           #include <sys/socket.h>
-          #include <netinet/in.h>
-          #include <sys/time.h>
+          #include <sys/ioctl.h>
+          #include <sys/sysinfo.h>
+          #include <net/if.h>
 
-          static void sanitize(char *s) {
-              char *p = s, *q = s;
-              while (*p) {
-                  char c = *p++;
-                  if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                      (c >= '0' && c <= '9') || c == '.' || c == '_' ||
-                      c == '-' || c == '=' || c == '&' || c == '%' || c == '+') {
-                      *q++ = c;
-                  }
-              }
-              *q = '\0';
+          static int add_tlv(uint8_t *buf, int off, uint16_t type, const void *val, uint16_t len) {
+              uint16_t t = htons(type), l = htons(len);
+              memcpy(buf + off, &t, 2);
+              memcpy(buf + off + 2, &l, 2);
+              memcpy(buf + off + 4, val, len);
+              return off + 4 + len;
           }
 
-          int main(void) {
-              int srv, cli, opt = 1;
-              struct sockaddr_in addr;
-              struct timeval tv;
-              char buf[4096], qs[2048], out[1024];
+          int main(int argc, char **argv) {
+              const char *ifname = (argc > 1) ? argv[1] : "br0";
+              const char *identity = (argc > 2) ? argv[2] : "KT-254";
+              const char *board = (argc > 3) ? argv[3] : "PSG1218";
+              const char *bind_ip = (argc > 4) ? argv[4] : "";
+              const char *version = "KT-K2-Pro";
+              const char *platform = "Phicomm-K2";
 
-              signal(SIGPIPE, SIG_IGN);
-              srv = socket(AF_INET, SOCK_STREAM, 0);
-              if (srv < 0) return 1;
-              setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-              memset(&addr, 0, sizeof(addr));
-              addr.sin_family = AF_INET;
-              addr.sin_addr.s_addr = INADDR_ANY;
-              addr.sin_port = htons(88);
-              if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) < 0) return 1;
-              if (listen(srv, 8) < 0) return 1;
+              int fd = socket(AF_INET, SOCK_DGRAM, 0);
+              if (fd < 0) return 1;
 
+              int yes = 1;
+              setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+              setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
+              setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, ifname, strlen(ifname));
+
+              if (bind_ip[0] != '\0') {
+                  struct sockaddr_in src;
+                  memset(&src, 0, sizeof(src));
+                  src.sin_family = AF_INET;
+                  src.sin_port = htons(5678);
+                  if (inet_aton(bind_ip, &src.sin_addr) != 0) {
+                      bind(fd, (struct sockaddr *)&src, sizeof(src));
+                  }
+              }
+
+              struct ifreq ifr;
+              memset(&ifr, 0, sizeof(ifr));
+              strncpy(ifr.ifr_name, ifname, IFNAMSIZ - 1);
+              uint8_t mac[6] = {0};
+              if (ioctl(fd, SIOCGIFHWADDR, &ifr) == 0)
+                  memcpy(mac, ifr.ifr_hwaddr.sa_data, 6);
+
+              struct sockaddr_in dst;
+              memset(&dst, 0, sizeof(dst));
+              dst.sin_family = AF_INET;
+              dst.sin_port = htons(5678);
+              dst.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+
+              uint16_t seq = 1;
               while (1) {
-                  cli = accept(srv, NULL, NULL);
-                  if (cli < 0) continue;
-                  tv.tv_sec = 3; tv.tv_usec = 0;
-                  setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-                  int n = read(cli, buf, sizeof(buf) - 1);
-                  if (n <= 0) { close(cli); continue; }
-                  buf[n] = '\0';
+                  uint8_t pkt[512];
+                  int off = 0;
+                  pkt[off++] = 0; pkt[off++] = 0;
+                  pkt[off++] = (seq >> 8) & 0xFF;
+                  pkt[off++] = seq & 0xFF;
+                  seq++;
 
-                  const char *cmd = "/usr/sbin/k2_quick_ui.sh";
-                  qs[0] = '\0';
-                  if (strncmp(buf, "GET /apply?", 11) == 0) {
-                      char *end = strpbrk(buf + 11, " \r\n");
-                      int len = end ? (int)(end - (buf + 11)) : 0;
-                      if (len > (int)sizeof(qs) - 1) len = sizeof(qs) - 1;
-                      if (len > 0) { memcpy(qs, buf + 11, len); qs[len] = '\0'; }
-                      sanitize(qs);
-                      setenv("QUERY_STRING", qs, 1);
-                      cmd = "/usr/sbin/k2_quick_apply.sh";
-                  } else {
-                      setenv("QUERY_STRING", "", 1);
-                  }
+                  struct sysinfo si;
+                  uint32_t up = (sysinfo(&si) == 0) ? htonl((uint32_t)si.uptime) : 0;
 
-                  const char *hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
-                  write(cli, hdr, strlen(hdr));
-                  FILE *fp = popen(cmd, "r");
-                  if (fp) {
-                      size_t r;
-                      while ((r = fread(out, 1, sizeof(out), fp)) > 0) {
-                          write(cli, out, r);
-                      }
-                      pclose(fp);
-                  }
-                  close(cli);
+                  off = add_tlv(pkt, off, 1, mac, 6);
+                  off = add_tlv(pkt, off, 5, identity, strlen(identity));
+                  off = add_tlv(pkt, off, 7, version, strlen(version));
+                  off = add_tlv(pkt, off, 8, platform, strlen(platform));
+                  off = add_tlv(pkt, off, 10, &up, 4);
+                  off = add_tlv(pkt, off, 12, board, strlen(board));
+                  off = add_tlv(pkt, off, 16, ifname, strlen(ifname));
+
+                  sendto(fd, pkt, off, 0, (struct sockaddr *)&dst, sizeof(dst));
+                  sleep(20);
               }
               return 0;
           }
-          CEOF
-
-          "$GCC" -Os -s quickweb.c -o quickweb
-          sudo cp quickweb squashfs-root/usr/sbin/quickweb
-          sudo chmod 755 squashfs-root/usr/sbin/quickweb
-
-          echo "=== 2) Strip Bloat, Zero Chinese, Crisp White Borders & KT Theme ==="
-          sudo python3 - << 'EOF'
-          import gzip, os, re, urllib.request
-
-          removed = 0
-          bloat_prefixes = (
-              "Advanced_Extensions_",
-              "Main_Extensions",
-              "Advanced_AiDisk",
-              "Advanced_USB",
-              "Advanced_Printer",
-              "Advanced_DDNS",
-              "Advanced_VPN",
-              "Advanced_IPv6",
-              "Advanced_Firewall",
-              "Advanced_URLFilter",
-              "Advanced_MACFilter",
-              "Advanced_VirtualServer",
-              "Advanced_PortTrigger",
-              "Advanced_Exposed",
-              "Advanced_QOS",
-              "Advanced_IPTV",
-          )
-          for root, dirs, files in os.walk("squashfs-root/www", followlinks=False):
-              for fn in files:
-                  if fn.startswith(bloat_prefixes):
-                      os.remove(os.path.join(root, fn))
-                      removed += 1
-          print(f"Removed {removed} unnecessary web pages.")
-
-          hdr = urllib.request.urlopen("https://raw.githubusercontent.com/hanwckf/rt-n56u/master/trunk/user/www/dict/EN.header").read()
-          ftr = urllib.request.urlopen("https://raw.githubusercontent.com/hanwckf/rt-n56u/master/trunk/user/www/dict/EN.footer").read()
-          en_raw = (hdr + b"\n" + ftr).replace(b"ZVMODELVZ", b"KT-K2")
-          en_text = en_raw.decode("utf-8", errors="ignore")
-          new_dict_lines = []
-          for line in en_text.splitlines(True):
-              if line.startswith("footer_copyright=") or line.startswith("Copyright="):
-                  k = line.split("=", 1)[0]
-                  new_dict_lines.append(f"{k}=تم التعديل بواسطة ابن اليمن أبو مازن\n")
-              else:
-                  new_dict_lines.append(line)
-          en_raw = "".join(new_dict_lines).encode("utf-8")
-
-          for root, dirs, files in os.walk("squashfs-root", followlinks=False):
-              for fn in files:
-                  if ".dict" in fn:
-                      p = os.path.join(root, fn)
-                      if fn.startswith("EN.dict") or fn.startswith("CN.dict"):
-                          if p.endswith(".gz"):
-                              with gzip.open(p, "wb") as f:
-                                  f.write(en_raw)
-                          else:
-                              with open(p, "wb") as f:
-                                  f.write(en_raw)
-                      else:
-                          os.remove(p)
-
-          cn_regex = re.compile(r"[\u4e00-\u9fff]+")
-
-          purple_css = """
-          /* === KT OpenWrt-Style Calm Purple Theme with Crisp White Borders === */
-          body { background: #ede8f7 !important; color: #1a1230 !important; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important; font-size: 13px !important; }
-          .wrapper, .container-fluid { background: transparent !important; max-width: 1220px !important; margin: 0 auto !important; }
-          .navbar-inner, .header, #TopBanner { background: linear-gradient(135deg, #241744 0%, #3f2873 100%) !important; border: 2px solid #ffffff !important; border-radius: 14px !important; color: #ffffff !important; }
-          .navbar-inner a, #TopBanner a, .navbar-inner span, .brand { color: #ffffff !important; text-shadow: none !important; }
-          .brand img, #logo, img[src*="logo"], img[src*="padavan"] { display: none !important; }
-
-          #mainMenu, #subMenu, .well.sidebar-nav, .sidebar, .menu_table, .nav-list {
-            background: #241744 !important;
-            background-image: none !important;
-            border: 2px solid #ffffff !important;
-            border-radius: 14px !important;
-            padding: 8px !important;
-            box-shadow: 0 6px 18px rgba(36,23,68,0.16) !important;
-          }
-          #mainMenu li, #mainMenu div, #mainMenu td, #subMenu li, #subMenu div, #subMenu td {
-            background: transparent !important;
-            background-image: none !important;
-            border: none !important;
-            box-shadow: none !important;
-          }
-          #mainMenu a, #subMenu a, .nav-list > li > a, a.menu_item {
-            background: transparent !important;
-            background-image: none !important;
-            color: #f3effc !important;
-            border: none !important;
-            border-radius: 9px !important;
-            box-shadow: none !important;
-            text-shadow: none !important;
-            padding: 10px 14px !important;
-            margin: 3px 0 !important;
-            font-weight: 600 !important;
-            font-size: 13px !important;
-            display: block !important;
-            text-decoration: none !important;
-          }
-          #mainMenu a:hover, #subMenu a:hover, .nav-list > li > a:hover,
-          #mainMenu .active > a, .nav-list > .active > a, #mainMenu a.selected {
-            background: #6c47ff !important;
-            color: #ffffff !important;
-          }
-
-          /* Crisp white borders on all boxes and cards */
-          .box, .well, .tab-content, .span9, .span3, iframe {
-            background: #ffffff !important;
-            color: #1a1230 !important;
-            border: 2px solid #ffffff !important;
-            border-radius: 14px !important;
-            box-shadow: 0 4px 16px rgba(36,23,68,0.10) !important;
-          }
-          table.table { width: 100% !important; border: 2px solid #ffffff !important; border-radius: 12px !important; background: #ffffff !important; }
-          .box-header, .table th, th { background: #ece6fa !important; color: #241744 !important; border-color: #dcd3f5 !important; font-weight: 700 !important; padding: 9px 12px !important; }
-          .table td, td { color: #1a1230 !important; border-color: #efeaf9 !important; background: #ffffff !important; padding: 9px 12px !important; }
-          .table-striped tbody tr:nth-child(odd) td { background: #faf8fe !important; }
-          .btn, button, input[type="button"], input[type="submit"] { border-radius: 9px !important; text-shadow: none !important; font-weight: 700 !important; }
-          .btn-primary, input[type="button"].btn-primary, button.btn-primary { background: #6c47ff !important; border: 1px solid #5935eb !important; color: #ffffff !important; }
-          .btn-primary:hover { background: #5632e6 !important; color: #ffffff !important; }
-          input[type="text"], input[type="password"], select, textarea { background: #ffffff !important; color: #1a1230 !important; border: 1px solid #c7bae8 !important; border-radius: 9px !important; padding: 6px 10px !important; }
-          input:focus, select:focus, textarea:focus { border-color: #6c47ff !important; box-shadow: 0 0 0 3px rgba(108,71,255,0.16) !important; outline: none !important; }
-          #kt-topbar { background: linear-gradient(135deg, #241744 0%, #5b35eb 100%); color: #ffffff; padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; border: 2px solid #ffffff; border-top: none; border-radius: 0 0 16px 16px; margin-bottom: 14px; box-shadow: 0 4px 16px rgba(36,23,68,0.18); }
-          #kt-brand { display: flex; align-items: center; gap: 12px; font-weight: 800; font-size: 16px; color: #ffffff; }
-          #kt-quick-btn { background: #ffffff; color: #4a24d6 !important; font-weight: 800; padding: 8px 18px; border-radius: 10px; text-decoration: none; font-size: 13px; box-shadow: 0 2px 8px rgba(0,0,0,0.16); }
-          #kt-quick-btn:hover { background: #f1ecff; }
-          #kt-footer { text-align: center; padding: 14px; color: #3c2670; font-weight: 700; font-size: 13px; border: 2px solid #ffffff; margin-top: 16px; background: #ffffff; border-radius: 12px; box-shadow: 0 4px 14px rgba(36,23,68,0.08); }
-          """
-
-          bar_js = """
-          ;(function(){
-            var ktSvg = '<svg width="36" height="36" viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#9b7fff"/><stop offset="100%" stop-color="#4c28d6"/></linearGradient></defs><rect width="40" height="40" rx="11" fill="url(#g)"/><text x="20" y="27" text-anchor="middle" fill="#ffffff" font-family="Segoe UI,Arial,sans-serif" font-weight="900" font-size="19" letter-spacing="1">KT</text></svg>';
-            var ktFav = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'><rect width='40' height='40' rx='10' fill='%236c47ff'/><text x='20' y='27' text-anchor='middle' fill='white' font-family='Arial' font-weight='bold' font-size='19'>KT</text></svg>";
-            var allowTxt = ['network map','advanced settings','wireless 2.4ghz','wireless 5ghz','lan','administration','system log'];
-            function isWhitelisted(txt){
-              if(!txt || /[\\u4e00-\\u9fff]/.test(txt)) return false;
-              var t = txt.toLowerCase().replace(/[^a-z0-9. ]/g,'').trim();
-              for(var i=0; i<allowTxt.length; i++){
-                if(t === allowTxt[i] || t.indexOf(allowTxt[i]) === 0) return true;
-              }
-              return false;
-            }
-            function pruneMenus(){
-              // Hide any Hiboy Chinese/Extension menu links anywhere in sidebar or submenus
-              var allLinks = document.querySelectorAll('#mainMenu a, #subMenu a, .sidebar-nav a, .nav a, #menu_body a, .well a');
-              for(var i=0; i<allLinks.length; i++){
-                var a = allLinks[i];
-                if(a.id === 'kt-quick-btn') continue;
-                var txt = (a.textContent || '').trim();
-                var inMenu = a.closest('#mainMenu, #subMenu, .sidebar-nav, #menu_body, .nav-list, .nav-stacked');
-                if(inMenu && !isWhitelisted(txt)){
-                  a.style.display = 'none';
-                  var li = a.closest('li');
-                  if(li) li.style.display = 'none';
-                }
-                if(/[\\u4e00-\\u9fff]/.test(txt) || /shadowsocks|adbyby|web shell|extensions/i.test(txt)){
-                  a.style.display = 'none';
-                  var p = a.closest('li, tr');
-                  if(p) p.style.display = 'none';
-                }
-              }
-              // Hide empty ul/sub-containers left behind by Extensions menu
-              var uls = document.querySelectorAll('#mainMenu ul, #subMenu ul, .sidebar-nav ul');
-              for(var u=0; u<uls.length; u++){
-                var vis = uls[u].querySelectorAll('a:not([style*="display: none"])');
-                if(vis.length === 0) uls[u].style.display = 'none';
-              }
-            }
-            function setupKT(){
-              pruneMenus();
-              // NEVER inject topbar or footer inside iframes (like Client Status)
-              if(window.self !== window.top) return;
-
-              var fav = document.querySelector("link[rel*='icon']");
-              if(!fav){ fav = document.createElement('link'); fav.rel='icon'; document.head.appendChild(fav); }
-              fav.href = ktFav;
-              document.title = 'KT Wireless AP';
-
-              var brands = document.querySelectorAll('.brand, .logo');
-              for(var b=0; b<brands.length; b++){ brands[b].innerHTML = ktSvg + ' <span style="margin-left:6px;font-weight:800;color:#fff">KT</span>'; }
-
-              if(!document.getElementById('kt-topbar') && document.body){
-                var bar = document.createElement('div');
-                bar.id = 'kt-topbar';
-                bar.innerHTML = '<div id="kt-brand">' + ktSvg + '<span>KT Wireless AP — MikroTik Bridge</span></div><a id="kt-quick-btn" href="http://' + location.hostname + ':88" dir="rtl">⚡ البرمجة السريعة (KT)</a>';
-                document.body.insertBefore(bar, document.body.firstChild);
-              }
-              var f = document.getElementById('footer') || document.querySelector('.footer');
-              if(f){
-                f.innerHTML = '<div id="kt-footer" dir="rtl">تم التعديل بواسطة ابن اليمن أبو مازن</div>';
-              } else if(document.body && !document.getElementById('kt-footer')){
-                var nf = document.createElement('div');
-                nf.id = 'kt-footer'; nf.dir = 'rtl';
-                nf.textContent = 'تم التعديل بواسطة ابن اليمن أبو مازن';
-                document.body.appendChild(nf);
-              }
-            }
-            if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', setupKT);
-            else setupKT();
-            setTimeout(setupKT, 250);
-            setTimeout(setupKT, 800);
-            if(window.MutationObserver && document.documentElement){
-              new MutationObserver(pruneMenus).observe(document.documentElement, {childList:true, subtree:true});
-            }
-          })();
-          """
-
-          for root, dirs, files in os.walk("squashfs-root/www", followlinks=False):
-              for fn in files:
-                  p = os.path.join(root, fn)
-                  if fn in ("main.css", "bootstrap.min.css"):
-                      with open(p, "a", encoding="utf-8", errors="ignore") as f:
-                          f.write("\n" + purple_css + "\n")
-                  elif fn == "state.js":
-                      with open(p, "r", encoding="utf-8", errors="ignore") as f:
-                          txt = f.read()
-                      txt = cn_regex.sub("", txt)
-                      txt += "\n" + bar_js + "\n"
-                      with open(p, "w", encoding="utf-8") as f:
-                          f.write(txt)
-                  elif fn.endswith(".asp") or fn.endswith(".js"):
-                      try:
-                          with open(p, "r", encoding="utf-8", errors="ignore") as f:
-                              txt = f.read()
-                          if cn_regex.search(txt):
-                              with open(p, "w", encoding="utf-8") as f:
-                                  f.write(cn_regex.sub("", txt))
-                      except Exception:
-                          pass
           EOF
+          "$CC" -Os -s mndpd_kt.c -o mndpd
 
-          echo "=== 3) Real Hardware & Kernel VLAN Manager (/usr/sbin/k2_apply_vlan.sh) ==="
-          cat << 'VLANEOF' > k2_apply_vlan.sh
+          cat << 'EOF' > quickweb.c
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <strings.h>
+          #include <unistd.h>
+          #include <signal.h>
+          #include <arpa/inet.h>
+          #include <sys/socket.h>
+          #include <sys/wait.h>
+
+          static void urldecode(char *dst, const char *src) {
+              char a, b;
+              while (*src) {
+                  if ((*src == '%') && ((a = src[1]) && (b = src[2])) &&
+                      (((a >= '0' && a <= '9') || (a >= 'a' && a <= 'f') || (a >= 'A' && a <= 'F')) &&
+                       ((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')))) {
+                      if (a >= 'a') a -= 'a' - 'A';
+                      if (a >= 'A') a -= ('A' - 10); else a -= '0';
+                      if (b >= 'a') b -= 'a' - 'A';
+                      if (b >= 'A') b -= ('A' - 10); else b -= '0';
+                      *dst++ = 16 * a + b;
+                      src += 3;
+                  } else if (*src == '+') {
+                      *dst++ = ' ';
+                      src++;
+                  } else {
+                      *dst++ = *src++;
+                  }
+              }
+              *dst = '\0';
+          }
+
+          static void sanitize(char *s) {
+              for (char *p = s; *p; p++) {
+                  if (*p == '\'' || *p == '"' || *p == '`' || *p == '$' || *p == ';' || *p == '&' || *p == '|' || *p == '\r' || *p == '\n')
+                      *p = '_';
+              }
+          }
+
+          static void get_kv(const char *body, const char *key, char *out, size_t maxlen) {
+              out[0] = '\0';
+              size_t klen = strlen(key);
+              const char *p = body;
+              while (p && *p) {
+                  if (strncmp(p, key, klen) == 0 && p[klen] == '=') {
+                      const char *v = p + klen + 1;
+                      const char *amp = strchr(v, '&');
+                      size_t vlen = amp ? (size_t)(amp - v) : strlen(v);
+                      if (vlen >= maxlen) vlen = maxlen - 1;
+                      char tmp[512];
+                      if (vlen >= sizeof(tmp)) vlen = sizeof(tmp) - 1;
+                      memcpy(tmp, v, vlen);
+                      tmp[vlen] = '\0';
+                      urldecode(out, tmp);
+                      sanitize(out);
+                      return;
+                  }
+                  p = strchr(p, '&');
+                  if (p) p++;
+              }
+          }
+
+          static void read_nvram(const char *key, char *out, size_t maxlen, const char *def) {
+              char cmd[128];
+              snprintf(cmd, sizeof(cmd), "nvram get %s 2>/dev/null", key);
+              FILE *fp = popen(cmd, "r");
+              out[0] = '\0';
+              if (fp) {
+                  if (fgets(out, maxlen, fp)) {
+                      out[strcspn(out, "\r\n")] = '\0';
+                  }
+                  pclose(fp);
+              }
+              if (out[0] == '\0' && def) snprintf(out, maxlen, "%s", def);
+          }
+
+          static int read_full_http(int c, char *req, size_t maxsz) {
+              int total = 0;
+              char *hdr_end = NULL;
+              while (total < (int)maxsz - 1) {
+                  int r = read(c, req + total, maxsz - 1 - total);
+                  if (r <= 0) break;
+                  total += r;
+                  req[total] = '\0';
+                  hdr_end = strstr(req, "\r\n\r\n");
+                  if (hdr_end) break;
+              }
+              if (!hdr_end) return total;
+
+              int clen = 0;
+              const char *p = req;
+              while (p < hdr_end) {
+                  if (strncasecmp(p, "Content-Length:", 15) == 0) {
+                      clen = atoi(p + 15);
+                      break;
+                  }
+                  const char *nl = strstr(p, "\r\n");
+                  if (!nl) break;
+                  p = nl + 2;
+              }
+              int hdr_bytes = (int)((hdr_end + 4) - req);
+              while (clen > 0 && (total - hdr_bytes) < clen && total < (int)maxsz - 1) {
+                  int r = read(c, req + total, maxsz - 1 - total);
+                  if (r <= 0) break;
+                  total += r;
+                  req[total] = '\0';
+              }
+              return total;
+          }
+
+          static void send_clients_json(int c) {
+              FILE *fp = popen("/usr/sbin/k2_clients.sh", "r");
+              char buf[8192];
+              size_t n = 0;
+              if (fp) {
+                  n = fread(buf, 1, sizeof(buf) - 1, fp);
+                  pclose(fp);
+              }
+              buf[n] = '\0';
+              if (n == 0) strcpy(buf, "[]");
+              char hdr[256];
+              int hl = snprintf(hdr, sizeof(hdr),
+                  "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+                  strlen(buf));
+              write(c, hdr, hl);
+              write(c, buf, strlen(buf));
+          }
+
+          static void send_html(int c, const char *saved_msg) {
+              char id[64], base[64], num[16], ip[32], vlan[16];
+              char uplink[16], up_ssid[64], up_pass[64], up_ch[16];
+              char m2g[16], m5g[16];
+
+              read_nvram("kt_identity", id, sizeof(id), "KT-254");
+              read_nvram("kt_base_ssid", base, sizeof(base), "AL-TAMAYUZ-NET");
+              read_nvram("kt_dev_num", num, sizeof(num), "");
+              read_nvram("lan_ipaddr", ip, sizeof(ip), "10.0.1.254");
+              read_nvram("kt_vlan_id", vlan, sizeof(vlan), "79");
+              read_nvram("kt_uplink_mode", uplink, sizeof(uplink), "wired");
+              read_nvram("kt_uplink_ssid", up_ssid, sizeof(up_ssid), "");
+              read_nvram("kt_uplink_pass", up_pass, sizeof(up_pass), "");
+              read_nvram("kt_uplink_ch", up_ch, sizeof(up_ch), "36");
+              read_nvram("kt_band_2g", m2g, sizeof(m2g), "lan");
+              read_nvram("kt_band_5g", m5g, sizeof(m5g), "lan");
+
+              char *html = malloc(32768);
+              if (!html) return;
+              int len = snprintf(html, 32768,
+                  "<!DOCTYPE html><html lang='ar' dir='rtl'><head><meta charset='utf-8'>"
+                  "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                  "<title>KT Pro - البرمجة السريعة</title>"
+                  "<style>"
+                  "*{box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif}"
+                  "body{margin:0;background:linear-gradient(135deg,#1e1438 0%%,#2d1b54 100%%);color:#fff;padding:14px}"
+                  ".wrap{max-width:960px;margin:0 auto}"
+                  ".hdr{display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,.08);border:2px solid #fff;border-radius:14px;padding:12px 18px;margin-bottom:16px}"
+                  ".logo{display:flex;align-items:center;gap:10px;font-weight:800;font-size:18px}"
+                  ".badge{background:#7c3aed;border:2px solid #fff;border-radius:10px;padding:4px 10px;font-weight:900}"
+                  ".btn-back{background:#fff;color:#2d1b54;text-decoration:none;padding:7px 14px;border-radius:10px;font-weight:700;font-size:13px}"
+                  ".msg{background:#10b981;color:#fff;border:2px solid #fff;padding:10px 14px;border-radius:10px;margin-bottom:14px;font-weight:700;text-align:center}"
+                  ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}"
+                  ".card{background:rgba(255,255,255,.09);border:2px solid #fff;border-radius:14px;padding:16px}"
+                  ".card h3{margin:0 0 12px;font-size:16px;border-bottom:1px solid rgba(255,255,255,.35);padding-bottom:8px;color:#e9d5ff}"
+                  "label{display:block;font-size:13px;margin:8px 0 4px;color:#f3e8ff;font-weight:600}"
+                  "input,select{width:100%%;padding:9px 11px;border-radius:9px;border:1.5px solid #fff;background:#1a1033;color:#fff;font-size:14px}"
+                  ".save-bar{margin-top:16px;text-align:center}"
+                  "button{background:#7c3aed;color:#fff;border:2px solid #fff;padding:12px 32px;border-radius:12px;font-size:16px;font-weight:800;cursor:pointer}"
+                  "button:hover{background:#6d28d9}"
+                  "table{width:100%%;border-collapse:collapse;font-size:13px;margin-top:6px}"
+                  "th,td{padding:8px;border:1px solid rgba(255,255,255,.45);text-align:center}"
+                  "th{background:rgba(124,58,237,.45)}"
+                  ".ftr{text-align:center;margin-top:18px;font-size:13px;color:#e9d5ff;padding:10px;border:1.5px solid #fff;border-radius:10px;background:rgba(255,255,255,.06)}"
+                  "</style></head><body><div class='wrap'>"
+                  "<div class='hdr'><div class='logo'><span class='badge'>KT</span><span>لوحة البرمجة السريعة — MikroTik Bridge</span></div>"
+                  "<a class='btn-back' href='javascript:location.href=\"http://\"+location.hostname'>العودة للوحة الرئيسية</a></div>"
+                  "%s"
+                  "<form method='POST' action='/save'><div class='grid'>"
+                  "<div class='card'><h3>1. الهوية والشبكة الثابتة</h3>"
+                  "<label>اسم الجهاز في Neighbors</label><input name='id' value='%s'>"
+                  "<label>اسم الشبكة الأساسي (SSID)</label><input name='base' value='%s'>"
+                  "<label>رقم الجهاز / الموقع (أرقام فقط - اختياري)</label><input name='num' type='number' placeholder='مثال: 35' value='%s'>"
+                  "<label>عنوان IP الثابت للمودم</label><input name='ip' value='%s'></div>"
+                  "<div class='card'><h3>2. وضع الاستقبال من المايكروتك</h3>"
+                  "<label>مصدر الإنترنت (Uplink)</label><select name='uplink' id='uplink' onchange='toggleUp()'>"
+                  "<option value='wired' %s>سلكي (كابل من المايكروتك - ماكات حقيقية)</option>"
+                  "<option value='w5g_wds' %s>لاسلكي 5G WDS (جسر شفاف - ماكات حقيقية)</option>"
+                  "<option value='w2g_wds' %s>لاسلكي 2.4G WDS (جسر شفاف - ماكات حقيقية)</option>"
+                  "<option value='w5g' %s>لاسلكي 5G (AP-Client)</option>"
+                  "<option value='w2g' %s>لاسلكي 2.4G (AP-Client)</option></select>"
+                  "<div id='up_box'><label>اسم شبكة المايكروتك المستقبلة (SSID)</label><input name='up_ssid' value='%s'>"
+                  "<label>كلمة المرور (اتركه فارغاً إذا مفتوح)</label><input name='up_pass' value='%s'>"
+                  "<label>القناة (Channel)</label><input name='up_ch' value='%s'></div></div>"
+                  "<div class='card'><h3>3. إعدادات البث والـ VLAN الحقيقي</h3>"
+                  "<label>رقم الفيلان (VLAN ID)</label><input name='vlan' id='vlan_id' type='number' min='2' max='4094' value='%s' oninput='updVlan()'>"
+                  "<label>شبكة 2.4GHz</label><select name='m2g' id='m2g'>"
+                  "<option value='lan' %s>بث عادي (LAN مباشر بدون VLAN)</option>"
+                  "<option value='vlan' class='vopt' %s>بث عبر VLAN %s</option>"
+                  "<option value='off' %s>إيقاف بث 2.4GHz</option></select>"
+                  "<label>شبكة 5GHz</label><select name='m5g' id='m5g'>"
+                  "<option value='lan' %s>بث عادي (LAN مباشر بدون VLAN)</option>"
+                  "<option value='vlan' class='vopt' %s>بث عبر VLAN %s</option>"
+                  "<option value='off' %s>إيقاف بث 5GHz</option></select></div>"
+                  "<div class='card'><h3>4. المتصلون بالواي فاي حالياً (<span id='cnt'>0</span>)</h3>"
+                  "<button type='button' onclick='loadCli()' style='padding:5px 12px;font-size:12px;margin-bottom:8px'>تحديث القائمة</button>"
+                  "<table><thead><tr><th>التردد</th><th>عنوان الماك (MAC)</th><th>الإشارة</th></tr></thead>"
+                  "<tbody id='cli_body'><tr><td colspan='3'>جاري الفحص...</td></tr></tbody></table></div>"
+                  "</div><div class='save-bar'><button type='submit'>حفظ وتطبيق الإعدادات الآن</button></div></form>"
+                  "<div class='ftr'>تم التعديل بواسطة ابن اليمن أبو مازن</div></div>"
+                  "<script>"
+                  "function updVlan(){var v=document.getElementById('vlan_id').value||'79';"
+                  "var els=document.querySelectorAll('.vopt');for(var i=0;i<els.length;i++){els[i].text='بث عبر VLAN '+v;}}"
+                  "function toggleUp(){var u=document.getElementById('uplink').value;"
+                  "document.getElementById('up_box').style.display=(u==='wired')?'none':'block';}"
+                  "function loadCli(){fetch('/clients').then(r=>r.json()).then(d=>{"
+                  "document.getElementById('cnt').innerText=d.length;"
+                  "var b=document.getElementById('cli_body');if(!d.length){b.innerHTML='<tr><td colspan=3>لا يوجد متصلون حالياً</td></tr>';return;}"
+                  "b.innerHTML=d.map(x=>'<tr><td>'+x.band+'</td><td dir=ltr>'+x.mac+'</td><td>'+x.rssi+'</td></tr>').join('');"
+                  "}).catch(()=>{});}"
+                  "updVlan();toggleUp();loadCli();"
+                  "</script></body></html>",
+                  saved_msg ? "<div class='msg'>تم حفظ وتطبيق الإعدادات بنجاح!</div>" : "",
+                  id, base, num, ip,
+                  strcmp(uplink,"wired")==0?"selected":"",
+                  strcmp(uplink,"w5g_wds")==0?"selected":"",
+                  strcmp(uplink,"w2g_wds")==0?"selected":"",
+                  strcmp(uplink,"w5g")==0?"selected":"",
+                  strcmp(uplink,"w2g")==0?"selected":"",
+                  up_ssid, up_pass, up_ch,
+                  vlan,
+                  strcmp(m2g,"lan")==0?"selected":"", strcmp(m2g,"vlan")==0?"selected":"", vlan, strcmp(m2g,"off")==0?"selected":"",
+                  strcmp(m5g,"lan")==0?"selected":"", strcmp(m5g,"vlan")==0?"selected":"", vlan, strcmp(m5g,"off")==0?"selected":"");
+
+              char hdr[256];
+              int hl = snprintf(hdr, sizeof(hdr),
+                  "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
+                  len);
+              write(c, hdr, hl);
+              write(c, html, len);
+              free(html);
+          }
+
+          int main(void) {
+              signal(SIGCHLD, SIG_IGN);
+              int s = socket(AF_INET, SOCK_STREAM, 0);
+              int yes = 1;
+              setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+              struct sockaddr_in addr = {0};
+              addr.sin_family = AF_INET;
+              addr.sin_port = htons(88);
+              addr.sin_addr.s_addr = INADDR_ANY;
+              if (bind(s, (struct sockaddr *)&addr, sizeof(addr)) < 0) return 1;
+              listen(s, 10);
+
+              while (1) {
+                  int c = accept(s, NULL, NULL);
+                  if (c < 0) continue;
+                  if (fork() == 0) {
+                      close(s);
+                      char req[8192];
+                      int r = read_full_http(c, req, sizeof(req));
+                      if (r > 0) {
+                          if (strncmp(req, "GET /clients", 12) == 0) {
+                              send_clients_json(c);
+                          } else if (strncmp(req, "POST /save", 10) == 0) {
+                              char *body = strstr(req, "\r\n\r\n");
+                              if (body) {
+                                  body += 4;
+                                  char id[64], base[64], num[16], ip[32], vlan[16];
+                                  char uplink[16], up_ssid[64], up_pass[64], up_ch[16], m2g[16], m5g[16];
+                                  get_kv(body, "id", id, sizeof(id));
+                                  get_kv(body, "base", base, sizeof(base));
+                                  get_kv(body, "num", num, sizeof(num));
+                                  get_kv(body, "ip", ip, sizeof(ip));
+                                  get_kv(body, "vlan", vlan, sizeof(vlan));
+                                  get_kv(body, "uplink", uplink, sizeof(uplink));
+                                  get_kv(body, "up_ssid", up_ssid, sizeof(up_ssid));
+                                  get_kv(body, "up_pass", up_pass, sizeof(up_pass));
+                                  get_kv(body, "up_ch", up_ch, sizeof(up_ch));
+                                  get_kv(body, "m2g", m2g, sizeof(m2g));
+                                  get_kv(body, "m5g", m5g, sizeof(m5g));
+
+                                  char cmd[2048];
+                                  snprintf(cmd, sizeof(cmd),
+                                      "nvram set kt_identity='%s' && nvram set kt_base_ssid='%s' && "
+                                      "nvram set kt_dev_num='%s' && nvram set lan_ipaddr='%s' && "
+                                      "nvram set kt_vlan_id='%s' && nvram set kt_uplink_mode='%s' && "
+                                      "nvram set kt_uplink_ssid='%s' && nvram set kt_uplink_pass='%s' && "
+                                      "nvram set kt_uplink_ch='%s' && nvram set kt_band_2g='%s' && "
+                                      "nvram set kt_band_5g='%s' && nvram commit && "
+                                      "/usr/sbin/k2_apply.sh &",
+                                      id[0]?id:"KT-254", base[0]?base:"AL-TAMAYUZ-NET",
+                                      num, ip[0]?ip:"10.0.1.254", vlan[0]?vlan:"79",
+                                      uplink[0]?uplink:"wired", up_ssid, up_pass, up_ch[0]?up_ch:"36",
+                                      m2g[0]?m2g:"lan", m5g[0]?m5g:"lan");
+                                  system(cmd);
+                              }
+                              send_html(c, "1");
+                          } else {
+                              send_html(c, NULL);
+                          }
+                      }
+                      close(c);
+                      exit(0);
+                  }
+                  close(c);
+              }
+              return 0;
+          }
+          EOF
+          "$CC" -Os -s quickweb.c -o quickweb
+
+      - name: Unpack Hiboy TRX and extract SquashFS
+        run: |
+          python3 - << 'PYEOF'
+          import struct, subprocess
+
+          with open("dl/hiboy.trx", "rb") as f:
+              data = f.read()
+
+          magic = data[:4]
+          assert magic == b'\x27\x05\x19\x56', f"Unexpected magic: {magic.hex()}"
+          sq_offset = data.find(b'hsqs', 64)
+          assert sq_offset > 0, "SquashFS not found!"
+
+          with open("kernel.bin", "wb") as f:
+              f.write(data[64:sq_offset])
+          with open("rootfs.sqsh", "wb") as f:
+              f.write(data[sq_offset:])
+          with open("orig_header.bin", "wb") as f:
+              f.write(data[:64])
+
+          info = subprocess.check_output(["unsquashfs", "-s", "rootfs.sqsh"]).decode()
+          for line in info.splitlines():
+              if "Block size" in line:
+                  with open("bs.txt", "w") as bf:
+                      bf.write(line.split()[-1])
+          PYEOF
+          sudo unsquashfs -d squashfs-root rootfs.sqsh
+
+      - name: Customize firmware, scripts, and clean UI
+        run: |
+          sudo cp mndpd squashfs-root/usr/sbin/mndpd
+          sudo cp quickweb squashfs-root/usr/sbin/quickweb
+          sudo chmod +x squashfs-root/usr/sbin/mndpd squashfs-root/usr/sbin/quickweb
+
+          # 1. Wi-Fi clients only (real MACs)
+          cat << 'EOF' | sudo tee squashfs-root/usr/sbin/k2_clients.sh > /dev/null
           #!/bin/sh
-          export PATH=/sbin:/usr/sbin:/bin:/usr/bin
-
-          UPLINK_MODE=$(nvram get kt_uplink)
-          VLAN_2G=$(nvram get kt_vlan_2g)
-          VLAN_5G=$(nvram get kt_vlan_5g)
-          VLAN_ID=$(nvram get kt_vlan_id)
-          [ -f /etc/storage/k2_quick.conf ] && . /etc/storage/k2_quick.conf
-
-          [ -z "$UPLINK_MODE" ] && UPLINK_MODE="wired"
-          [ -z "$VLAN_2G" ] && VLAN_2G="0"
-          [ -z "$VLAN_5G" ] && VLAN_5G="0"
-
-          # Clean previous VLAN bridge
-          if ip link show brvlan >/dev/null 2>&1; then
-            ifconfig brvlan down 2>/dev/null
-            brctl delbr brvlan 2>/dev/null
-          fi
-
-          # Ensure ra0 and rai0 start on br0
-          brctl addif br0 ra0 2>/dev/null
-          brctl addif br0 rai0 2>/dev/null
-
-          # If neither band uses VLAN, stay pure LAN bridge
-          if [ "$VLAN_2G" != "1" ] && [ "$VLAN_5G" != "1" ]; then
-            exit 0
-          fi
-          [ -z "$VLAN_ID" ] && exit 0
-
-          if [ "$UPLINK_MODE" = "w5g" ]; then
-            TRUNK_IF="apclii0"
-          elif [ "$UPLINK_MODE" = "w2g" ]; then
-            TRUNK_IF="apcli0"
-          else
-            TRUNK_IF="eth2"
-            ifconfig eth2 up promisc 2>/dev/null
-            switch vlan set 2 "$VLAN_ID" 11111011 0 0 ttttt-tt 2>/dev/null
-            switch vlan set "$VLAN_ID" 1111101 0 0 ttttt-t 2>/dev/null
-          fi
-
-          if ip link show "$TRUNK_IF" >/dev/null 2>&1; then
-            vconfig add "$TRUNK_IF" "$VLAN_ID" 2>/dev/null
-            ifconfig "${TRUNK_IF}.${VLAN_ID}" up 2>/dev/null
-          fi
-
-          brctl addbr brvlan 2>/dev/null
-          ifconfig brvlan up 2>/dev/null
-          brctl addif brvlan "${TRUNK_IF}.${VLAN_ID}" 2>/dev/null
-
-          if [ "$VLAN_2G" = "1" ]; then
-            brctl delif br0 ra0 2>/dev/null
-            brctl addif brvlan ra0 2>/dev/null
-          fi
-          if [ "$VLAN_5G" = "1" ]; then
-            brctl delif br0 rai0 2>/dev/null
-            brctl addif brvlan rai0 2>/dev/null
-          fi
-          VLANEOF
-          sudo cp k2_apply_vlan.sh squashfs-root/usr/sbin/k2_apply_vlan.sh
-          sudo chmod 755 squashfs-root/usr/sbin/k2_apply_vlan.sh
-
-          echo "=== 4) KT Arabic Quick Setup Dashboard (/usr/sbin/k2_quick_ui.sh) ==="
-          cat << 'UIEOF' > k2_quick_ui.sh
-          #!/bin/sh
-          export PATH=/sbin:/usr/sbin:/bin:/usr/bin
-          NAME=$(nvram get computer_name)
-          [ -z "$NAME" ] && NAME="KT-254"
-          IP=$(nvram get lan_ipaddr)
-          [ -z "$IP" ] && IP="10.0.1.254"
-
-          BASE_SSID=$(nvram get kt_ssid)
-          DEV_NUM=$(nvram get kt_num)
-          UPLINK_MODE=$(nvram get kt_uplink)
-          UP_SSID=$(nvram get kt_up_ssid)
-          UP_PASS=$(nvram get kt_up_pass)
-          UP_CH=$(nvram get kt_up_ch)
-          VLAN_2G=$(nvram get kt_vlan_2g)
-          VLAN_5G=$(nvram get kt_vlan_5g)
-          VLAN_ID=$(nvram get kt_vlan_id)
-          [ -f /etc/storage/k2_quick.conf ] && . /etc/storage/k2_quick.conf
-
-          [ -z "$BASE_SSID" ] && BASE_SSID="AL-TAMAYUZ-NET"
-          [ -z "$UPLINK_MODE" ] && UPLINK_MODE="wired"
-          [ -z "$UP_CH" ] && UP_CH="36"
-          [ -z "$VLAN_2G" ] && VLAN_2G="0"
-          [ -z "$VLAN_5G" ] && VLAN_5G="0"
-          [ -z "$VLAN_ID" ] && VLAN_ID="79"
-
-          EN_2G=$(nvram get rt_radio_x)
-          [ -z "$EN_2G" ] && EN_2G="1"
-          EN_5G=$(nvram get wl_radio_x)
-          [ -z "$EN_5G" ] && EN_5G="1"
-
-          sel() { [ "$1" = "$2" ] && echo "selected"; }
-
-          VLAN_STATUS="بدون فيلان (جسر LAN مباشر)"
-          VLAN_BADGE="badge"
-          if ip link show brvlan >/dev/null 2>&1; then
-            BR_MEM=$(brctl show brvlan 2>/dev/null | awk 'NR==2{print $4} NR>2{print $1}' | tr '\n' ' ')
-            VLAN_STATUS="فيلان نشط حقيقي (VLAN $VLAN_ID): $BR_MEM"
-            VLAN_BADGE="badge ok"
-          fi
-
-          # Collect ONLY real Wi-Fi clients connected directly to THIS K2 (ra0 & rai0)
-          CLIENTS_HTML=""
-          COUNT=0
-          for BAND_IF in ra0 rai0; do
-            BAND_LBL="2.4GHz"
-            [ "$BAND_IF" = "rai0" ] && BAND_LBL="5GHz"
-            MACS=$(iwpriv "$BAND_IF" get_mac_table 2>/dev/null | grep -oE '([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}')
-            for M in $MACS; do
-              ML=$(echo "$M" | tr 'A-Z' 'a-z')
-              CIP=$(awk -v m="$ML" 'tolower($4)==m {print $1; exit}' /proc/net/arp 2>/dev/null)
-              [ -z "$CIP" ] && CIP="MikroTik DHCP"
-              COUNT=$((COUNT + 1))
-              CLIENTS_HTML="${CLIENTS_HTML}<tr><td>${COUNT}</td><td><code>${M}</code></td><td>${CIP}</td><td>${BAND_LBL}</td></tr>"
-            done
+          echo -n "["
+          FIRST=1
+          parse_iface() {
+              IF=$1
+              BAND=$2
+              iwpriv "$IF" get_mac_table 2>/dev/null | awk -v band="$BAND" '
+              /[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}/ {
+                  for (i=1; i<=NF; i++) {
+                      if ($i ~ /^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$/) {
+                          mac=toupper($i);
+                          rssi=(NF>=i+3)?$(i+3):"-";
+                          print band "|" mac "|" rssi;
+                          break;
+                      }
+                  }
+              }'
+          }
+          for LINE in $(parse_iface ra0 "2.4G") $(parse_iface rai0 "5G"); do
+              BAND=$(echo "$LINE" | cut -d'|' -f1)
+              MAC=$(echo "$LINE" | cut -d'|' -f2)
+              RSSI=$(echo "$LINE" | cut -d'|' -f3)
+              [ "$FIRST" -eq 0 ] && echo -n ","
+              FIRST=0
+              echo -n "{\"band\":\"$BAND\",\"mac\":\"$MAC\",\"rssi\":\"$RSSI\"}"
           done
-          [ -z "$CLIENTS_HTML" ] && CLIENTS_HTML='<tr><td colspan="4" style="text-align:center;color:#6c5d8a;padding:16px">لا توجد جوالات متصلة بهذا المودم حالياً</td></tr>'
+          echo "]"
+          EOF
+          sudo chmod +x squashfs-root/usr/sbin/k2_clients.sh
 
-          cat << HTML
-          <!DOCTYPE html>
-          <html lang="ar" dir="rtl">
-          <head>
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width,initial-scale=1">
-          <title>KT — البرمجة السريعة</title>
-          <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'><rect width='40' height='40' rx='10' fill='%236c47ff'/><text x='20' y='27' text-anchor='middle' fill='white' font-family='Arial' font-weight='bold' font-size='19'>KT</text></svg>">
-          <style>
-          *{box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Tahoma,sans-serif}
-          body{margin:0;background:#ede8f7;color:#1a1230;padding:16px 12px 32px}
-          .wrap{max-width:860px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
-          .top{background:linear-gradient(135deg,#241744 0%,#6c47ff 100%);color:#fff;border:2px solid #fff;border-radius:18px;padding:18px 22px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;box-shadow:0 8px 24px rgba(36,23,68,.16)}
-          .brand{display:flex;align-items:center;gap:14px}
-          .brand h1{margin:0;font-size:20px;font-weight:800}
-          .brand p{margin:4px 0 0;font-size:12px;color:#e6dfff}
-          .top-links a{background:rgba(255,255,255,.18);color:#fff;text-decoration:none;padding:8px 14px;border-radius:10px;font-size:13px;font-weight:700;margin-right:6px;display:inline-block;border:1px solid rgba(255,255,255,.35)}
-          .top-links a:hover{background:rgba(255,255,255,.3)}
-          .status-bar{display:flex;gap:8px;flex-wrap:wrap}
-          .badge{font-size:12px;font-weight:700;padding:6px 12px;border-radius:20px;background:#fff;color:#2e1b5c;border:2px solid #fff;box-shadow:0 2px 8px rgba(36,23,68,.08)}
-          .badge.ok{background:#e7f6ee;color:#146c43;border-color:#fff}
-          .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
-          @media(max-width:720px){.grid{grid-template-columns:1fr}}
-          .card{background:#fff;border-radius:16px;border:2px solid #fff;box-shadow:0 6px 20px rgba(36,23,68,.09);overflow:hidden}
-          .card-h{background:#f5f1fc;padding:13px 18px;border-bottom:1px solid #e6dff7;font-weight:800;font-size:14px;color:#241744}
-          .card-b{padding:18px}
-          .g{margin-bottom:13px}
-          .g:last-child{margin-bottom:0}
-          label{display:block;font-weight:700;font-size:12px;margin-bottom:6px;color:#352363}
-          input,select{width:100%;padding:10px 12px;border:1px solid #c7bae8;border-radius:10px;font-size:14px;background:#fff;color:#1a1230}
-          input:focus,select:focus{outline:none;border-color:#6c47ff;box-shadow:0 0 0 3px rgba(108,71,255,.15)}
-          .row{display:flex;gap:10px}
-          .row .g{flex:1}
-          .hint{font-size:11px;color:#685987;margin-top:4px}
-          .band{background:#faf8fe;border:1px solid #e6dff7;border-radius:12px;padding:13px;margin-bottom:12px}
-          .band-t{font-weight:800;font-size:13px;color:#4a24d6;margin-bottom:10px}
-          .btn{width:100%;padding:14px;background:linear-gradient(135deg,#6c47ff,#512ce0);color:#fff;border:none;border-radius:12px;font-size:16px;font-weight:800;cursor:pointer;box-shadow:0 6px 16px rgba(108,71,255,.26)}
-          .btn:hover{opacity:.95}
-          table{width:100%;border-collapse:collapse;font-size:13px}
-          th{background:#ece6fa;color:#241744;text-align:right;padding:10px 12px;font-weight:800}
-          td{padding:9px 12px;border-bottom:1px solid #f0ebfa;color:#1a1230}
-          tr:nth-child(even) td{background:#faf8fe}
-          code{background:#f1ecff;padding:3px 7px;border-radius:6px;color:#4a24d6;font-size:12px;font-family:monospace}
-          .ftr{text-align:center;padding:14px;background:#fff;border:2px solid #fff;border-radius:14px;font-size:13px;color:#352363;font-weight:800;box-shadow:0 4px 14px rgba(36,23,68,.08)}
-          #w_box{background:#faf8fe;border:1px dashed #b9a6eb;border-radius:12px;padding:12px;margin-top:10px}
-          </style>
-          </head>
-          <body>
-          <div class="wrap">
-            <div class="top">
-              <div class="brand">
-                <svg width="46" height="46" viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#a288ff"/><stop offset="100%" stop-color="#4c28d6"/></linearGradient></defs><rect width="40" height="40" rx="11" fill="url(#g)"/><text x="20" y="27" text-anchor="middle" fill="#fff" font-family="Segoe UI,Arial,sans-serif" font-weight="900" font-size="19" letter-spacing="1">KT</text></svg>
-                <div>
-                  <h1>البرمجة السريعة — نظام KT</h1>
-                  <p>جسر مايكروتك صافي • ماكات الجوالات الأصلية • بدون DHCP • بدون NAT</p>
-                </div>
-              </div>
-              <div class="top-links">
-                <a href="http://$IP">الإعدادات المتقدمة (EN)</a>
-                <a href="/">تحديث</a>
-              </div>
-            </div>
-
-            <div class="status-bar">
-              <span class="badge ok">IP ثابت: $IP</span>
-              <span class="badge ok">DHCP: متوقف</span>
-              <span class="badge ok">NAT: متوقف</span>
-              <span class="$VLAN_BADGE">$VLAN_STATUS</span>
-              <span class="badge">متصلو الواي فاي: $COUNT</span>
-            </div>
-
-            <form method="GET" action="/apply">
-              <div class="grid">
-                <div class="card">
-                  <div class="card-h">1. الهوية والشبكة الثابتة</div>
-                  <div class="card-b">
-                    <div class="row">
-                      <div class="g">
-                        <label>اسم الشبكة الأساسي</label>
-                        <input name="ssid" value="$BASE_SSID" required>
-                        <div class="hint">يضاف تلقائياً -2G و -5G في الأخير</div>
-                      </div>
-                      <div class="g" style="max-width:125px">
-                        <label>رقم الموقع</label>
-                        <input name="num" type="number" min="0" max="9999" value="$DEV_NUM" placeholder="مثلاً 35">
-                        <div class="hint">أرقام فقط</div>
-                      </div>
-                    </div>
-                    <div class="row">
-                      <div class="g">
-                        <label>عنوان IP الثابت</label>
-                        <input name="ip" value="$IP" required>
-                      </div>
-                      <div class="g">
-                        <label>اسم الجهاز في المايكروتك</label>
-                        <input name="name" value="$NAME" required>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="card">
-                  <div class="card-h">2. الاستقبال من المايكروتك (سلكي / لاسلكي WDS)</div>
-                  <div class="card-b">
-                    <div class="g">
-                      <label>طريقة الربط بالمايكروتك</label>
-                      <select name="uplink" id="uplink" onchange="toggleW()">
-                        <option value="wired" $(sel "$UPLINK_MODE" "wired")>سلكي (كيبل شبكة مباشر — ماكات أصلية 100%)</option>
-                        <option value="w5g" $(sel "$UPLINK_MODE" "w5g")>استقبال لاسلكي 5GHz (WDS / AP-Client)</option>
-                        <option value="w2g" $(sel "$UPLINK_MODE" "w2g")>استقبال لاسلكي 2.4GHz (WDS / AP-Client)</option>
-                      </select>
-                    </div>
-                    <div id="w_box">
-                      <div class="g">
-                        <label>اسم شبكة المصدر (Uplink SSID)</label>
-                        <input name="up_ssid" value="$UP_SSID" placeholder="اسم شبكة البث المرسل">
-                      </div>
-                      <div class="row">
-                        <div class="g">
-                          <label>كلمة مرور المصدر (اتركها فارغة لو مفتوحة)</label>
-                          <input name="up_pass" value="$UP_PASS" placeholder="اختياري">
-                        </div>
-                        <div class="g" style="max-width:110px">
-                          <label>القناة</label>
-                          <input name="up_ch" type="number" value="$UP_CH">
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div class="card" style="margin-top:16px">
-                <div class="card-h">3. إعدادات بث الواي فاي وتوجيه الفيلان الحقيقي (2.4GHz و 5GHz)</div>
-                <div class="card-b">
-                  <div class="g" style="max-width:260px">
-                    <label>رقم الفيلان الجديد (VLAN ID)</label>
-                    <input name="vlan_id" id="vlan_id" type="number" min="1" max="4094" value="$VLAN_ID" oninput="updVlan()">
-                    <div class="hint">يُحفظ في NVRAM ويُطبّق فعلياً على السويتش والنواة</div>
-                  </div>
-                  <div class="grid">
-                    <div class="band">
-                      <div class="band-t">تردد 2.4GHz (بث -2G)</div>
-                      <div class="g">
-                        <label>حالة بث 2.4GHz</label>
-                        <select name="en_2g">
-                          <option value="1" $(sel "$EN_2G" "1")>تشغيل بث 2.4GHz</option>
-                          <option value="0" $(sel "$EN_2G" "0")>إيقاف بث 2.4GHz</option>
-                        </select>
-                      </div>
-                      <div class="g">
-                        <label>توجيه تردد 2.4GHz</label>
-                        <select name="vlan_2g">
-                          <option value="0" $(sel "$VLAN_2G" "0")>LAN مباشر (بدون فيلان)</option>
-                          <option value="1" id="opt_v2g" $(sel "$VLAN_2G" "1")>على الفيلان (VLAN $VLAN_ID)</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    <div class="band">
-                      <div class="band-t">تردد 5GHz (بث -5G)</div>
-                      <div class="g">
-                        <label>حالة بث 5GHz</label>
-                        <select name="en_5g">
-                          <option value="1" $(sel "$EN_5G" "1")>تشغيل بث 5GHz</option>
-                          <option value="0" $(sel "$EN_5G" "0")>إيقاف بث 5GHz</option>
-                        </select>
-                      </div>
-                      <div class="g">
-                        <label>توجيه تردد 5GHz</label>
-                        <select name="vlan_5g">
-                          <option value="0" $(sel "$VLAN_5G" "0")>LAN مباشر (بدون فيلان)</option>
-                          <option value="1" id="opt_v5g" $(sel "$VLAN_5G" "1")>على الفيلان (VLAN $VLAN_ID)</option>
-                        </select>
-                      </div>
-                    </div>
-                  </div>
-                  <button class="btn" type="submit">حفظ الإعدادات وتطبيق الفيلان وإعادة التشغيل</button>
-                </div>
-              </div>
-            </form>
-
-            <div class="card">
-              <div class="card-h">4. الجوالات المتصلة بواي فاي هذا المودم فقط ($COUNT)</div>
-              <div class="card-b" style="padding:0">
-                <table>
-                  <thead><tr><th>#</th><th>ماك الجوال الأصلي</th><th>عنوان IP</th><th>التردد</th></tr></thead>
-                  <tbody>$CLIENTS_HTML</tbody>
-                </table>
-              </div>
-            </div>
-
-            <div class="ftr">تم التعديل بواسطة ابن اليمن أبو مازن</div>
-          </div>
-          <script>
-          function toggleW(){
-            var v=document.getElementById('uplink').value;
-            document.getElementById('w_box').style.display=(v==='wired')?'none':'block';
-          }
-          function updVlan(){
-            var vid=document.getElementById('vlan_id').value || '';
-            document.getElementById('opt_v2g').textContent='على الفيلان (VLAN ' + vid + ')';
-            document.getElementById('opt_v5g').textContent='على الفيلان (VLAN ' + vid + ')';
-          }
-          toggleW();
-          updVlan();
-          </script>
-          </body>
-          </html>
-          HTML
-          UIEOF
-          sudo cp k2_quick_ui.sh squashfs-root/usr/sbin/k2_quick_ui.sh
-          sudo chmod 755 squashfs-root/usr/sbin/k2_quick_ui.sh
-
-          echo "=== 5) KT Quick Setup Apply Handler (/usr/sbin/k2_quick_apply.sh) ==="
-          cat << 'APPEOF' > k2_quick_apply.sh
+          # 2. Real VLAN & Static IP sync (wired + wireless uplink)
+          cat << 'EOF' | sudo tee squashfs-root/usr/sbin/k2_vlan_sync.sh > /dev/null
           #!/bin/sh
-          export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+          VLAN_ID=$(nvram get kt_vlan_id)
+          [ -z "$VLAN_ID" ] && VLAN_ID=79
+          M2G=$(nvram get kt_band_2g)
+          M5G=$(nvram get kt_band_5g)
+          [ -z "$M2G" ] && M2G="lan"
+          [ -z "$M5G" ] && M5G="lan"
+          UP=$(nvram get kt_uplink_mode)
+          [ -z "$UP" ] && UP="wired"
+          LAN_IP=$(nvram get lan_ipaddr)
+          [ -z "$LAN_IP" ] && LAN_IP="10.0.1.254"
 
-          get_p() {
-            echo "&$QUERY_STRING&" | sed -n "s/.*&$1=\([^&]*\).*/\1/p" | sed 's/+/ /g; s/%20/ /g; s/%2D/-/g; s/%2E/./g; s/%5F/_/g; s/%28/(/g; s/%29/)/g'
-          }
+          killall -9 udhcpc 2>/dev/null
+          ip addr flush dev eth2.2 2>/dev/null
+          ip addr flush dev br0 2>/dev/null
+          ip addr add "$LAN_IP/24" dev br0 2>/dev/null
+          ifconfig br0 "$LAN_IP" netmask 255.255.255.0 up 2>/dev/null
 
-          NAME=$(get_p name | tr -cd 'A-Za-z0-9._ -')
-          BASE_SSID=$(get_p ssid | tr -cd 'A-Za-z0-9._ -')
-          DEV_NUM=$(get_p num | tr -cd '0-9')
-          IP=$(get_p ip | tr -cd '0-9.')
-          UPLINK_MODE=$(get_p uplink | tr -cd 'a-z0-9')
-          UP_SSID=$(get_p up_ssid | tr -cd 'A-Za-z0-9._ -')
-          UP_PASS=$(get_p up_pass | tr -cd 'A-Za-z0-9._@#$-')
-          UP_CH=$(get_p up_ch | tr -cd '0-9')
-          EN_2G=$(get_p en_2g | tr -cd '01')
-          EN_5G=$(get_p en_5g | tr -cd '01')
-          VLAN_2G=$(get_p vlan_2g | tr -cd '01')
-          VLAN_5G=$(get_p vlan_5g | tr -cd '01')
-          VLAN_ID=$(get_p vlan_id | tr -cd '0-9')
+          # Remove stale VLAN sub-interfaces
+          for IFACE in $(ls /sys/class/net/ 2>/dev/null | grep -E '^(eth2|apcli0|apclii0)\.'); do
+              VID=${IFACE#*.}
+              if [ "$VID" != "1" ] && [ "$VID" != "2" ] && [ "$VID" != "$VLAN_ID" ]; then
+                  brctl delif brvlan "$IFACE" 2>/dev/null
+                  ifconfig "$IFACE" down 2>/dev/null
+                  vconfig rem "$IFACE" 2>/dev/null
+              fi
+          done
 
-          [ -z "$BASE_SSID" ] && BASE_SSID="AL-TAMAYUZ-NET"
-          [ -z "$IP" ] && IP="10.0.1.254"
-          [ -z "$UPLINK_MODE" ] && UPLINK_MODE="wired"
-          [ -z "$EN_2G" ] && EN_2G="1"
-          [ -z "$EN_5G" ] && EN_5G="1"
-          [ -z "$VLAN_2G" ] && VLAN_2G="0"
-          [ -z "$VLAN_5G" ] && VLAN_5G="0"
-          [ -z "$UP_CH" ] && UP_CH="36"
+          if [ "$M2G" = "vlan" ] || [ "$M5G" = "vlan" ]; then
+              switch vlan set 2 "$VLAN_ID" 11111011 0 0 ttttt-tt 2>/dev/null || switch vlan set "$VLAN_ID" 1111101 0 0 ttttt-t 2>/dev/null
+              brctl addbr brvlan 2>/dev/null
+              ifconfig brvlan up 2>/dev/null
 
-          if [ -n "$DEV_NUM" ]; then
-            FULL_BASE="${BASE_SSID}-${DEV_NUM}"
-            [ -z "$NAME" ] && NAME="KT-${DEV_NUM}"
-          else
-            FULL_BASE="${BASE_SSID}"
-            [ -z "$NAME" ] && NAME="KT-254"
+              vconfig add eth2 "$VLAN_ID" 2>/dev/null
+              ifconfig "eth2.$VLAN_ID" up 2>/dev/null
+              brctl addif brvlan "eth2.$VLAN_ID" 2>/dev/null
+
+              case "$UP" in
+                  w5g*)
+                      vconfig add apclii0 "$VLAN_ID" 2>/dev/null
+                      ifconfig "apclii0.$VLAN_ID" up 2>/dev/null
+                      brctl addif brvlan "apclii0.$VLAN_ID" 2>/dev/null
+                      ;;
+                  w2g*)
+                      vconfig add apcli0 "$VLAN_ID" 2>/dev/null
+                      ifconfig "apcli0.$VLAN_ID" up 2>/dev/null
+                      brctl addif brvlan "apcli0.$VLAN_ID" 2>/dev/null
+                      ;;
+              esac
           fi
 
-          # Save to BOTH NVRAM and /etc/storage/k2_quick.conf
-          nvram set kt_ssid="$BASE_SSID"
-          nvram set kt_num="$DEV_NUM"
-          nvram set kt_uplink="$UPLINK_MODE"
-          nvram set kt_up_ssid="$UP_SSID"
-          nvram set kt_up_pass="$UP_PASS"
-          nvram set kt_up_ch="$UP_CH"
-          nvram set kt_vlan_2g="$VLAN_2G"
-          nvram set kt_vlan_5g="$VLAN_5G"
-          nvram set kt_vlan_id="$VLAN_ID"
+          if [ "$M2G" = "off" ]; then
+              ifconfig ra0 down 2>/dev/null
+          elif [ "$M2G" = "vlan" ]; then
+              ifconfig ra0 up 2>/dev/null
+              brctl delif br0 ra0 2>/dev/null
+              brctl addif brvlan ra0 2>/dev/null
+          else
+              ifconfig ra0 up 2>/dev/null
+              brctl delif brvlan ra0 2>/dev/null
+              brctl addif br0 ra0 2>/dev/null
+          fi
 
-          nvram set computer_name="$NAME"
+          if [ "$M5G" = "off" ]; then
+              ifconfig rai0 down 2>/dev/null
+          elif [ "$M5G" = "vlan" ]; then
+              ifconfig rai0 up 2>/dev/null
+              brctl delif br0 rai0 2>/dev/null
+              brctl addif brvlan rai0 2>/dev/null
+          else
+              ifconfig rai0 up 2>/dev/null
+              brctl delif brvlan rai0 2>/dev/null
+              brctl addif br0 rai0 2>/dev/null
+          fi
+          EOF
+          sudo chmod +x squashfs-root/usr/sbin/k2_vlan_sync.sh
+
+          # 3. Apply settings script
+          cat << 'EOF' | sudo tee squashfs-root/usr/sbin/k2_apply.sh > /dev/null
+          #!/bin/sh
+          ID=$(nvram get kt_identity)
+          BASE=$(nvram get kt_base_ssid)
+          NUM=$(nvram get kt_dev_num)
+          IP=$(nvram get lan_ipaddr)
+          UP=$(nvram get kt_uplink_mode)
+          UP_SSID=$(nvram get kt_uplink_ssid)
+          UP_PASS=$(nvram get kt_uplink_pass)
+          UP_CH=$(nvram get kt_uplink_ch)
+
+          [ -z "$ID" ] && ID="KT-254"
+          [ -z "$BASE" ] && BASE="AL-TAMAYUZ-NET"
+          [ -z "$IP" ] && IP="10.0.1.254"
+
+          if [ -n "$NUM" ]; then
+              S2="${BASE}-${NUM}-2G"
+              S5="${BASE}-${NUM}-5G"
+              case "$ID" in KT-*) ID="KT-${NUM}" ;; esac
+          else
+              S2="${BASE}-2G"
+              S5="${BASE}-5G"
+          fi
+
+          nvram set kt_identity="$ID"
+          nvram set computer_name="$ID"
+          nvram set rt_ssid="$S2"
+          nvram set wl_ssid="$S5"
+          nvram set lan_ipaddr="$IP"
+          nvram set lan_netmask="255.255.255.0"
+          nvram set lan_proto_x=0
           nvram set sw_mode=3
           nvram set wan_route_x="IP_Bridged"
           nvram set wan_proto="static"
-          nvram set lan_proto_x=0
-          nvram set lan_ipaddr="$IP"
-          nvram set lan_netmask="255.255.255.0"
           nvram set dhcp_enable_x=0
           nvram set wan_nat_x=0
           nvram set fw_enable_x=0
 
-          nvram set rt_ssid="${FULL_BASE}-2G"
-          nvram set wl_ssid="${FULL_BASE}-5G"
-          nvram set rt_auth_mode=open
-          nvram set wl_auth_mode=open
-          nvram set rt_radio_x="$EN_2G"
-          nvram set wl_radio_x="$EN_5G"
-
-          if [ "$UPLINK_MODE" = "w5g" ] && [ -n "$UP_SSID" ]; then
-            nvram set rt_mode_x=0
-            nvram set wl_mode_x=4
-            nvram set wl_sta_auto=1
-            nvram set wl_sta_wisp=0
-            nvram set wl_sta_ssid="$UP_SSID"
-            nvram set wl_channel="$UP_CH"
-            if [ -n "$UP_PASS" ]; then
-              nvram set wl_sta_auth_mode="psk2"
-              nvram set wl_sta_crypto="aes"
-              nvram set wl_sta_wpa_psk="$UP_PASS"
-            else
-              nvram set wl_sta_auth_mode="open"
-              nvram set wl_sta_wpa_psk=""
-            fi
-          elif [ "$UPLINK_MODE" = "w2g" ] && [ -n "$UP_SSID" ]; then
-            nvram set wl_mode_x=0
-            nvram set rt_mode_x=4
-            nvram set rt_sta_auto=1
-            nvram set rt_sta_wisp=0
-            nvram set rt_sta_ssid="$UP_SSID"
-            nvram set rt_channel="$UP_CH"
-            if [ -n "$UP_PASS" ]; then
-              nvram set rt_sta_auth_mode="psk2"
-              nvram set rt_sta_crypto="aes"
-              nvram set rt_sta_wpa_psk="$UP_PASS"
-            else
-              nvram set rt_sta_auth_mode="open"
-              nvram set rt_sta_wpa_psk=""
-            fi
-          else
-            nvram set rt_mode_x=0
-            nvram set wl_mode_x=0
-            nvram set wl_channel=36
+          nvram set rt_mode_x=0
+          nvram set wl_mode_x=0
+          if [ "$UP" = "w5g" ] || [ "$UP" = "w5g_wds" ]; then
+              [ "$UP" = "w5g_wds" ] && nvram set wl_mode_x=3 || nvram set wl_mode_x=4
+              nvram set wl_sta_ssid="$UP_SSID"
+              nvram set wl_channel="${UP_CH:-36}"
+              if [ -n "$UP_PASS" ]; then
+                  nvram set wl_sta_auth_mode="psk"
+                  nvram set wl_sta_wpa_mode=2
+                  nvram set wl_sta_crypto="aes"
+                  nvram set wl_sta_wpa_psk="$UP_PASS"
+              else
+                  nvram set wl_sta_auth_mode="open"
+              fi
+          elif [ "$UP" = "w2g" ] || [ "$UP" = "w2g_wds" ]; then
+              [ "$UP" = "w2g_wds" ] && nvram set rt_mode_x=3 || nvram set rt_mode_x=4
+              nvram set rt_sta_ssid="$UP_SSID"
+              nvram set rt_channel="${UP_CH:-6}"
+              if [ -n "$UP_PASS" ]; then
+                  nvram set rt_sta_auth_mode="psk"
+                  nvram set rt_sta_wpa_mode=2
+                  nvram set rt_sta_crypto="aes"
+                  nvram set rt_sta_wpa_psk="$UP_PASS"
+              else
+                  nvram set rt_sta_auth_mode="open"
+              fi
           fi
+
+          cat << CONF > /etc/storage/k2_quick.conf
+          kt_identity=$ID
+          kt_base_ssid=$BASE
+          kt_dev_num=$NUM
+          lan_ipaddr=$IP
+          kt_vlan_id=$(nvram get kt_vlan_id)
+          kt_uplink_mode=$UP
+          kt_uplink_ssid=$UP_SSID
+          kt_uplink_pass=$UP_PASS
+          kt_uplink_ch=$UP_CH
+          kt_band_2g=$(nvram get kt_band_2g)
+          kt_band_5g=$(nvram get kt_band_5g)
+          CONF
 
           nvram commit
-
-          cat << CFILE > /etc/storage/k2_quick.conf
-          BASE_SSID="$BASE_SSID"
-          DEV_NUM="$DEV_NUM"
-          UPLINK_MODE="$UPLINK_MODE"
-          UP_SSID="$UP_SSID"
-          UP_PASS="$UP_PASS"
-          UP_CH="$UP_CH"
-          EN_2G="$EN_2G"
-          EN_5G="$EN_5G"
-          VLAN_2G="$VLAN_2G"
-          VLAN_5G="$VLAN_5G"
-          VLAN_ID="$VLAN_ID"
-          CFILE
-
           mtd_storage.sh save 2>/dev/null
 
-          cat << HTML
-          <!DOCTYPE html>
-          <html lang="ar" dir="rtl">
-          <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-          <title>تم الحفظ — KT</title>
-          <style>body{font-family:Tahoma,sans-serif;background:#ede8f7;text-align:center;padding:40px 16px;color:#1a1230}.box{max-width:460px;margin:0 auto;background:#fff;padding:28px;border-radius:16px;border:2px solid #fff;box-shadow:0 8px 24px rgba(36,23,68,.12)}h2{color:#5834e8}a{display:inline-block;margin:8px;padding:10px 18px;background:#6c47ff;color:#fff;text-decoration:none;border-radius:10px;font-weight:700}</style>
-          </head>
-          <body><div class="box">
-            <h2>✅ تم حفظ وتثبيت الفيلان والإعدادات بنجاح</h2>
-            <p>جاري إعادة تشغيل المودم الآن... انتظر 40 ثانية ثم افتح العنوان:</p>
-            <p><b>IP الثابت:</b> $IP<br><b>الواي فاي:</b> ${FULL_BASE}-2G / ${FULL_BASE}-5G<br><b>الفيلان الجديد (VLAN ID):</b> $VLAN_ID (2.4G=$VLAN_2G | 5G=$VLAN_5G)</p>
-            <a href="http://$IP:88">⚡ البرمجة السريعة (KT)</a>
-            <a href="http://$IP">الإعدادات المتقدمة</a>
-            <p style="margin-top:18px;font-size:13px;color:#352363"><b>تم التعديل بواسطة ابن اليمن أبو مازن</b></p>
-          </div></body></html>
-          HTML
+          radio2_restart 2>/dev/null
+          radio5_restart 2>/dev/null
 
-          (sleep 3 && reboot) >/dev/null 2>&1 &
-          APPEOF
-          sudo cp k2_quick_apply.sh squashfs-root/usr/sbin/k2_quick_apply.sh
-          sudo chmod 755 squashfs-root/usr/sbin/k2_quick_apply.sh
+          /usr/sbin/k2_vlan_sync.sh
+          (sleep 5 && /usr/sbin/k2_vlan_sync.sh) &
+          (sleep 12 && /usr/sbin/k2_vlan_sync.sh) &
 
-          echo "=== 6) Clean-Wipe First-Boot & Static-IP-Locked Boot Script ==="
-          cat << 'SCRIPT' > k2_custom_init.sh
+          killall -9 mndpd 2>/dev/null
+          /usr/sbin/mndpd br0 "$ID" "PSG1218" "$IP" &
+          EOF
+          sudo chmod +x squashfs-root/usr/sbin/k2_apply.sh
+
+          # 4. First-boot init script (wipes old config on custom_k2_init != 10)
+          cat << 'EOF' | sudo tee squashfs-root/usr/sbin/k2_custom_init.sh > /dev/null
           #!/bin/sh
-          export PATH=/sbin:/usr/sbin:/bin:/usr/bin
-          sleep 25
-
-          if [ "$(nvram get custom_k2_init)" != "10" ]; then
-            mtd_storage.sh reset 2>/dev/null
-            rm -f /etc/storage/k2_quick.conf
-
-            nvram set preferred_lang=EN
-            nvram set sw_mode=3
-            nvram set wan_route_x="IP_Bridged"
-            nvram set wan_proto="static"
-            nvram set wan_nat_x=0
-            nvram set fw_enable_x=0
-            nvram set lan_proto_x=0
-            nvram set lan_ipaddr=10.0.1.254
-            nvram set lan_netmask=255.255.255.0
-            nvram set dhcp_enable_x=0
-            nvram set rt_mode_x=0
-            nvram set wl_mode_x=0
-            nvram set rt_ssid="AL-TAMAYUZ-NET-2G"
-            nvram set rt_auth_mode=open
-            nvram set rt_wep_x=0
-            nvram set rt_crypto=aes
-            nvram set rt_wpa_psk=""
-            nvram set rt_radio_x=1
-            nvram set wl_ssid="AL-TAMAYUZ-NET-5G"
-            nvram set wl_auth_mode=open
-            nvram set wl_wep_x=0
-            nvram set wl_crypto=aes
-            nvram set wl_wpa_psk=""
-            nvram set wl_radio_x=1
-            nvram set wl_channel=36
-            nvram set front_led_wan=3
-            nvram set computer_name=KT-254
-
-            nvram set kt_ssid="AL-TAMAYUZ-NET"
-            nvram set kt_num=""
-            nvram set kt_uplink="wired"
-            nvram set kt_up_ssid=""
-            nvram set kt_up_pass=""
-            nvram set kt_up_ch="36"
-            nvram set kt_vlan_2g="0"
-            nvram set kt_vlan_5g="0"
-            nvram set kt_vlan_id="79"
-
-            nvram set custom_k2_init=10
-            nvram commit
-
-            cat << 'CFILE' > /etc/storage/k2_quick.conf
-          BASE_SSID="AL-TAMAYUZ-NET"
-          DEV_NUM=""
-          UPLINK_MODE="wired"
-          UP_SSID=""
-          UP_PASS=""
-          UP_CH="36"
-          EN_2G="1"
-          EN_5G="1"
-          VLAN_2G="0"
-          VLAN_5G="0"
-          VLAN_ID="79"
-          CFILE
-
-            mtd_storage.sh save 2>/dev/null
-            reboot
-            exit 0
-          fi
-
-          # Kill ANY DHCP client and flush any dynamic IP so MikroTik Neighbors ONLY sees Static IP
-          CUR_IP=$(nvram get lan_ipaddr)
-          [ -z "$CUR_IP" ] && CUR_IP="10.0.1.254"
-          killall -9 udhcpc 2>/dev/null
-          ip addr flush dev eth2.2 2>/dev/null
-          ip addr flush dev br0 2>/dev/null
-          ip addr add "${CUR_IP}/24" dev br0 2>/dev/null
-          ifconfig br0 "$CUR_IP" netmask 255.255.255.0 up 2>/dev/null
-
-          # Apply real VLAN & WiFi bridge rules
-          /usr/sbin/k2_apply_vlan.sh
-
-          # Switch front LED from Red to solid Blue on K2 (PSG1218)
           mtk_gpio -d 8 1 2>/dev/null
           mtk_gpio -d 11 0 2>/dev/null
           mtk_gpio -d 10 1 2>/dev/null
 
-          # Start MikroTik Neighbors (MNDP) on Static IP & KT Quick Setup (Port 88)
-          killall mndpd 2>/dev/null
-          /usr/sbin/mndpd &
-          killall quickweb 2>/dev/null
+          if [ "$(nvram get custom_k2_init)" != "10" ]; then
+              nvram set custom_k2_init=10
+              nvram set preferred_lang="EN"
+              nvram set sw_mode=3
+              nvram set wan_route_x="IP_Bridged"
+              nvram set lan_proto_x=0
+              nvram set wan_proto="static"
+              nvram set dhcp_enable_x=0
+              nvram set wan_nat_x=0
+              nvram set fw_enable_x=0
+              nvram set lan_ipaddr="10.0.1.254"
+              nvram set lan_netmask="255.255.255.0"
+              nvram set rt_ssid="AL-TAMAYUZ-NET-2G"
+              nvram set wl_ssid="AL-TAMAYUZ-NET-5G"
+              nvram set rt_auth_mode_x=0
+              nvram set wl_auth_mode_x=0
+              nvram set wl_channel=36
+              nvram set kt_identity="KT-254"
+              nvram set kt_base_ssid="AL-TAMAYUZ-NET"
+              nvram set kt_dev_num=""
+              nvram set kt_vlan_id="79"
+              nvram set kt_uplink_mode="wired"
+              nvram set kt_band_2g="lan"
+              nvram set kt_band_5g="lan"
+              nvram commit
+              mtd_storage.sh save 2>/dev/null
+          fi
+
+          if [ -f /etc/storage/k2_quick.conf ] && [ -z "$(nvram get kt_vlan_id)" ]; then
+              while IFS='=' read -r k v; do
+                  [ -n "$k" ] && nvram set "$k=$v"
+              done < /etc/storage/k2_quick.conf
+              nvram commit
+          fi
+
+          /usr/sbin/k2_vlan_sync.sh
+          (sleep 6 && /usr/sbin/k2_vlan_sync.sh) &
+          (sleep 15 && /usr/sbin/k2_vlan_sync.sh) &
+
+          ID=$(nvram get kt_identity)
+          IP=$(nvram get lan_ipaddr)
+          killall -9 mndpd 2>/dev/null
+          /usr/sbin/mndpd br0 "${ID:-KT-254}" "PSG1218" "${IP:-10.0.1.254}" &
+
+          killall -9 quickweb 2>/dev/null
           /usr/sbin/quickweb &
-          SCRIPT
+          EOF
+          sudo chmod +x squashfs-root/usr/sbin/k2_custom_init.sh
 
-          sudo cp k2_custom_init.sh squashfs-root/usr/sbin/k2_custom_init.sh
-          sudo chmod 755 squashfs-root/usr/sbin/k2_custom_init.sh
+          sudo python3 - << 'PYEOF'
+          p = "squashfs-root/sbin/mtd_storage.sh"
+          with open(p, "r") as f:
+              txt = f.read()
+          hook = 'case "$1" in\nload|fill)\n\t[ ! -f /tmp/.k2_init_ran ] && touch /tmp/.k2_init_ran && (/usr/sbin/k2_custom_init.sh &)\n\t;;\nesac\n'
+          if "/usr/sbin/k2_custom_init.sh" not in txt:
+              lines = txt.splitlines(True)
+              txt = lines[0] + hook + "".join(lines[1:])
+              with open(p, "w") as f:
+                  f.write(txt)
+          PYEOF
 
-          MTD_FILE=$(sudo find squashfs-root -name "mtd_storage.sh" | head -n 1)
-          test -n "$MTD_FILE"
+          # 5. Replace all dictionaries with official English dict
+          for df in squashfs-root/www/*.dict; do
+              [ -f "$df" ] && sudo cp dl/EN.dict "$df"
+          done
 
-          sudo MTD_FILE="$MTD_FILE" python3 - << 'EOF'
-          import os
-          mtd_path = os.environ["MTD_FILE"]
-          with open(mtd_path, "r", encoding="utf-8", errors="ignore") as f:
-              lines = f.readlines()
+          # 6. Delete unused Hiboy/Padavan pages
+          for pat in "Advanced_Extensions*" "Advanced_AiDisk*" "Advanced_VPN*" "Advanced_USB*" \
+                     "Advanced_Modem*" "Advanced_IPv6*" "Advanced_DDNS*" "Advanced_Firewall*" \
+                     "Advanced_VirtualServer*" "Advanced_PortTrigger*" "Advanced_DMZ*" \
+                     "Advanced_DHCP*" "Advanced_GWStaticRoute*" "Advanced_IPTV*" "Advanced_WOL*" \
+                     "aidisk*" "Shadowsocks*" "mentohust*"; do
+              sudo rm -rf squashfs-root/www/$pat 2>/dev/null || true
+          done
 
-          hook = """case "$1" in
-            load|fill)
-              if [ ! -f /tmp/.k2_init_ran ]; then
-                touch /tmp/.k2_init_ran
-                /usr/sbin/k2_custom_init.sh >/tmp/k2_init.log 2>&1 &
-              fi
-              ;;
-          esac
-          """
-          if "k2_custom_init.sh" not in "".join(lines):
-              if lines and lines[0].startswith("#!"):
-                  lines.insert(1, "\n" + hook + "\n")
-              else:
-                  lines.insert(0, hook + "\n")
-              with open(mtd_path, "w", encoding="utf-8") as f:
-                  f.writelines(lines)
-              print("Top-level hook injected cleanly into", mtd_path)
+          # 7. Clean UI CSS & JS (white borders, no empty/Chinese menu items, no duplicate topbar)
+          cat << 'EOF' | sudo tee squashfs-root/www/kt_pro.css > /dev/null
+          body, #main_bg { background: linear-gradient(135deg, #1e1438 0%, #2d1b54 100%) !important; color: #fff !important; }
+          #kt-topbar { display:flex; align-items:center; justify-content:space-between; background:rgba(30,20,56,0.95); border:2px solid #fff !important; border-radius:12px; padding:8px 16px; margin:8px auto 10px; max-width:990px; color:#fff; }
+          #kt-topbar .kt-brand { display:flex; align-items:center; gap:10px; font-weight:800; font-size:16px; }
+          #kt-topbar .kt-badge { background:#7c3aed; border:2px solid #fff; border-radius:8px; padding:2px 9px; font-weight:900; }
+          #kt-topbar .kt-quick { background:#fff; color:#2d1b54; padding:6px 14px; border-radius:8px; font-weight:800; text-decoration:none; }
+          .menu_L1, .menu_L2, .sidebar, #mainMenu, #subMenu, .table, .FormTable, .box, .well, .content_bg {
+              background: rgba(255,255,255,0.08) !important;
+              border: 1.5px solid #fff !important;
+              border-radius: 10px !important;
+              color: #fff !important;
+          }
+          #mainMenu a, #subMenu a, .menu_L1 a, .menu_L2 a {
+              background: rgba(124,58,237,0.35) !important;
+              color: #fff !important;
+              border: 1px solid rgba(255,255,255,0.75) !important;
+              border-radius: 8px !important;
+              margin-bottom: 4px !important;
+          }
+          #mainMenu a:hover, #subMenu a:hover { background: #7c3aed !important; }
+          .FormTable th { background: rgba(124,58,237,0.45) !important; color:#fff !important; border: 1px solid rgba(255,255,255,0.5) !important; }
+          .FormTable td { background: rgba(20,12,42,0.55) !important; color:#fff !important; border: 1px solid rgba(255,255,255,0.4) !important; }
+          input, select, textarea { background:#1a1033 !important; color:#fff !important; border:1px solid #fff !important; border-radius:6px !important; }
+          .btn, .button_gen { background:#7c3aed !important; color:#fff !important; border:1.5px solid #fff !important; border-radius:8px !important; }
           EOF
 
-      - name: Repack Hiboy TRX with Valid uImage CRC
-        run: |
-          set -e
-          BS=$(grep -i "Block size" sqsh_info.txt | grep -oE '[0-9]+' | head -n 1)
-          BS=${BS:-131072}
-          echo "Repacking SquashFS with block size: $BS"
-          sudo mksquashfs squashfs-root new_rootfs.sqsh -comp xz -b "$BS" -noappend
+          cat << 'EOF' | sudo tee squashfs-root/www/kt_pro.js > /dev/null
+          (function(){
+            function cleanUI(){
+              var els = document.querySelectorAll('a, li, button');
+              for(var i=0;i<els.length;i++){
+                var el = els[i];
+                var t = (el.textContent||'').trim();
+                var h = (el.getAttribute('href')||'') + (el.getAttribute('onclick')||'');
+                var inMenu = !!(el.closest && el.closest('#mainMenu, #subMenu, .menu_L1, .menu_L2'));
+                if(/[\u4e00-\u9fff]/.test(t) || (inMenu && t==='') || /Extensions|ShadowSocks|AdByBy|Web shell|Aliddns|frp|ngrok|koolproxy/i.test(t) || /Advanced_Extensions/i.test(h)){
+                  el.style.display='none';
+                }
+              }
+              var ftrs = document.querySelectorAll('.footer, #footer');
+              for(var j=0;j<ftrs.length;j++){
+                ftrs[j].innerHTML = '<div style="text-align:center;padding:8px;border:1.5px solid #fff;border-radius:8px;color:#fff">تم التعديل بواسطة ابن اليمن أبو مازن</div>';
+              }
+            }
+            window.addEventListener('DOMContentLoaded', function(){
+              if(window.self === window.top && !document.getElementById('kt-topbar')){
+                var bar = document.createElement('div');
+                bar.id = 'kt-topbar';
+                bar.innerHTML = '<div class="kt-brand"><span class="kt-badge">KT</span><span>KT Wireless AP — MikroTik Bridge</span></div>' +
+                  '<a class="kt-quick" href="javascript:location.href=\'http://\'+location.hostname+\':88\'">⚡ البرمجة السريعة (KT)</a>';
+                document.body.insertBefore(bar, document.body.firstChild);
+              }
+              cleanUI();
+              new MutationObserver(cleanUI).observe(document.body, {childList:true, subtree:true});
+            });
+          })();
+          EOF
 
-          python3 - << 'EOF'
+          sudo python3 - << 'PYEOF'
+          import glob, re
+
+          st = "squashfs-root/www/state.js"
+          with open(st, "r", encoding="utf-8", errors="ignore") as f:
+              s = f.read()
+          s = re.sub(r'Advanced_Extensions[^"\']*\.asp', 'index.asp', s)
+          s = re.sub(r'[\u4e00-\u9fff]+', '', s)
+          with open(st, "w", encoding="utf-8") as f:
+              f.write(s)
+
+          inject = '<link rel="stylesheet" href="/kt_pro.css"><script src="/kt_pro.js"></script></head>'
+          for p in glob.glob("squashfs-root/www/**/*.asp", recursive=True) + glob.glob("squashfs-root/www/**/*.htm*", recursive=True):
+              try:
+                  with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                      c = f.read()
+                  c = re.sub(r'[\u4e00-\u9fff]+', '', c)
+                  if "</head>" in c and "/kt_pro.js" not in c:
+                      c = c.replace("</head>", inject, 1)
+                  with open(p, "w", encoding="utf-8") as f:
+                      f.write(c)
+              except Exception:
+                  pass
+          PYEOF
+
+      - name: Repack SquashFS and build TRX image
+        run: |
+          BS=$(cat bs.txt)
+          sudo mksquashfs squashfs-root rootfs_new.sqsh -comp xz -b "$BS" -noappend
+          python3 - << 'PYEOF'
           import struct, zlib
 
-          with open("hdr.bin", "rb") as f:
+          with open("orig_header.bin", "rb") as f:
               hdr = bytearray(f.read())
           with open("kernel.bin", "rb") as f:
-              kernel = f.read()
-          with open("new_rootfs.sqsh", "rb") as f:
-              rootfs = f.read()
-          with open("orig.trx", "rb") as f:
-              orig_len = len(f.read())
+              kern = f.read()
+          with open("rootfs_new.sqsh", "rb") as f:
+              sq = f.read()
 
-          orig_ih_size = struct.unpack(">I", hdr[12:16])[0]
-          payload = kernel + rootfs
+          body = kern + sq
+          total_size = 64 + len(body)
+          print(f"Final TRX size: {total_size} bytes (max 8060928)")
+          assert total_size <= 8060928, f"Image too large: {total_size}"
 
-          if orig_ih_size == orig_len - 64:
-              struct.pack_into(">I", hdr, 12, len(payload))
-              struct.pack_into(">I", hdr, 24, zlib.crc32(payload) & 0xFFFFFFFF)
-              hdr[4:8] = b"\x00\x00\x00\x00"
-              hcrc = zlib.crc32(hdr) & 0xFFFFFFFF
-              struct.pack_into(">I", hdr, 4, hcrc)
-              print("Updated full-image uImage header size and CRCs.")
-          else:
-              print("Kernel-only uImage header detected; keeping original header intact.")
+          dcrc = zlib.crc32(body) & 0xFFFFFFFF
+          struct.pack_into(">I", hdr, 12, len(body))
+          struct.pack_into(">I", hdr, 24, dcrc)
+          struct.pack_into(">I", hdr, 4, 0)
+          hcrc = zlib.crc32(hdr) & 0xFFFFFFFF
+          struct.pack_into(">I", hdr, 4, hcrc)
 
-          out_name = "KT-K2-Pro-AbuMazen.trx"
-          with open(out_name, "wb") as f:
+          with open("KT-K2-Pro-AbuMazen.trx", "wb") as f:
               f.write(hdr)
-              f.write(payload)
+              f.write(body)
+          PYEOF
 
-          final_size = len(hdr) + len(payload)
-          print(f"Original size: {orig_len} bytes ({orig_len/1048576:.2f} MB)")
-          print(f"New TRX size:  {final_size} bytes ({final_size/1048576:.2f} MB)")
-          assert final_size <= 8060928, f"Firmware too large for 8MB flash: {final_size} bytes!"
-          EOF
-
-      - name: Upload Ready Firmware (.trx)
+      - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
           name: KT-K2-Pro-AbuMazen
