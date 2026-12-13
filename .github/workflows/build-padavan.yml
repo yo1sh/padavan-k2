@@ -56,7 +56,8 @@ jobs:
           echo "=== 2) Bake Default Config (English, 10.0.1.254, AP Mode, Open WiFi, VLAN 79, MNDP) ==="
           cat << 'SCRIPT' > k2_custom_init.sh
           #!/bin/sh
-          sleep 15
+          export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+          sleep 25
 
           if [ "$(nvram get custom_k2_init)" != "1" ]; then
             nvram set preferred_lang=EN
@@ -97,7 +98,7 @@ jobs:
           sudo cp k2_custom_init.sh squashfs-root/usr/sbin/k2_custom_init.sh
           sudo chmod 755 squashfs-root/usr/sbin/k2_custom_init.sh
 
-          # Locate mtd_storage.sh dynamically and inject startup hook
+          # Inject trigger right at the top of mtd_storage.sh so nothing can block it
           MTD_FILE=$(sudo find squashfs-root -name "mtd_storage.sh" | head -n 1)
           echo "Found mtd_storage.sh at: $MTD_FILE"
           test -n "$MTD_FILE"
@@ -106,30 +107,25 @@ jobs:
           import os
           mtd_path = os.environ["MTD_FILE"]
           with open(mtd_path, "r", encoding="utf-8", errors="ignore") as f:
-              content = f.read()
+              lines = f.readlines()
 
-          hook = """
-          if [ "$1" = "load" ]; then
-            if [ ! -f /etc/storage/started_script.sh ]; then
-              echo '#!/bin/sh' > /etc/storage/started_script.sh
-              chmod +x /etc/storage/started_script.sh
-            fi
-            grep -q "k2_custom_init.sh" /etc/storage/started_script.sh || echo "/usr/sbin/k2_custom_init.sh &" >> /etc/storage/started_script.sh
-          fi
+          hook = """case "$1" in
+            load|fill)
+              if [ ! -f /tmp/.k2_init_ran ]; then
+                touch /tmp/.k2_init_ran
+                /usr/sbin/k2_custom_init.sh >/tmp/k2_init.log 2>&1 &
+              fi
+              ;;
+          esac
           """
-          if "k2_custom_init.sh" not in content:
-              lines = content.splitlines(True)
-              inserted = False
-              for i in range(len(lines) - 1, -1, -1):
-                  if lines[i].strip().startswith("exit"):
-                      lines.insert(i, hook + "\n")
-                      inserted = True
-                      break
-              if not inserted:
-                  lines.append("\n" + hook + "\n")
+          if "k2_custom_init.sh" not in "".join(lines):
+              if lines and lines[0].startswith("#!"):
+                  lines.insert(1, "\n" + hook + "\n")
+              else:
+                  lines.insert(0, hook + "\n")
               with open(mtd_path, "w", encoding="utf-8") as f:
                   f.writelines(lines)
-              print("Hook injected cleanly into", mtd_path)
+              print("Top-level hook injected cleanly into", mtd_path)
           EOF
 
       - name: Repack Hiboy TRX with Valid uImage CRC
