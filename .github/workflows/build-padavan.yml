@@ -138,7 +138,7 @@ jobs:
           BS=$(grep -i "Block size" sqsh_info.txt | grep -oE '[0-9]+' | head -n 1)
           BS=${BS:-131072}
           echo "Repacking SquashFS with block size: $BS"
-          sudo mksquashfs squashfs-root new_rootfs.sqsh -comp xz -b "$BS" -Xbcj mips -noappend
+          sudo mksquashfs squashfs-root new_rootfs.sqsh -comp xz -b "$BS" -noappend
 
           python3 - << 'EOF'
           import struct, zlib
