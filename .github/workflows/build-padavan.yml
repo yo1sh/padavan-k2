@@ -42,7 +42,7 @@ jobs:
           unsquashfs -s orig_rootfs.sqsh | tee sqsh_info.txt
           sudo unsquashfs -d squashfs-root orig_rootfs.sqsh
 
-      - name: Build KT Clean Edition (Binaries, 100% EN, Purple UI, Quick Setup)
+      - name: Build KT Clean Edition (True IP_Bridged AP, 100% EN, Purple UI, Quick Setup)
         run: |
           set -e
 
@@ -422,13 +422,13 @@ jobs:
                 <svg width="42" height="42" viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#9b7fff"/><stop offset="100%" stop-color="#4c28d6"/></linearGradient></defs><rect width="40" height="40" rx="11" fill="url(#g)"/><text x="20" y="27" text-anchor="middle" fill="#fff" font-family="Segoe UI,Arial,sans-serif" font-weight="900" font-size="19" letter-spacing="1">KT</text></svg>
                 <div>
                   <h1>KT Quick Setup</h1>
-                  <p>MikroTik AP Bridge • Static IP • No DHCP • No NAT</p>
+                  <p>True AP Bridge (IP_Bridged) • Real Client MACs • No DHCP • No NAT</p>
                 </div>
               </div>
               <div class="badges">
                 <span class="badge ok">STATIC IP: $IP</span>
-                <span class="badge ok">DHCP: OFF</span>
-                <span class="badge ok">NAT: OFF</span>
+                <span class="badge ok">BRIDGE: REAL MACs</span>
+                <span class="badge ok">DHCP/NAT: OFF</span>
                 <span class="badge">CLIENTS: $COUNT</span>
               </div>
               <form method="GET" action="/apply">
@@ -544,13 +544,14 @@ jobs:
             [ -z "$NAME" ] && NAME="KT-254"
           fi
 
-          # Always AP Bridge, STATIC IP (lan_proto_x=1), NO DHCP, NO NAT
+          # True Padavan AP Bridge Mode (IP_Bridged) + Static IP (lan_proto_x=0) + NO DHCP + NO NAT
           nvram set computer_name="$NAME"
-          nvram set lan_proto_x=1
+          nvram set sw_mode=3
+          nvram set wan_route_x="IP_Bridged"
+          nvram set lan_proto_x=0
           nvram set lan_ipaddr="$IP"
           nvram set lan_netmask="255.255.255.0"
           nvram set dhcp_enable_x=0
-          nvram set sw_mode=3
           nvram set wan_nat_x=0
           nvram set fw_enable_x=0
           nvram set rt_ssid="${FULL_BASE}-2G"
@@ -609,12 +610,13 @@ jobs:
           export PATH=/sbin:/usr/sbin:/bin:/usr/bin
           sleep 25
 
-          if [ "$(nvram get custom_k2_init)" != "6" ]; then
+          if [ "$(nvram get custom_k2_init)" != "7" ]; then
             nvram set preferred_lang=EN
             nvram set sw_mode=3
+            nvram set wan_route_x="IP_Bridged"
             nvram set wan_nat_x=0
             nvram set fw_enable_x=0
-            nvram set lan_proto_x=1
+            nvram set lan_proto_x=0
             nvram set lan_ipaddr=10.0.1.254
             nvram set lan_netmask=255.255.255.0
             nvram set dhcp_enable_x=0
@@ -633,7 +635,7 @@ jobs:
             nvram set wl_channel=36
             nvram set front_led_wan=3
             nvram set computer_name=KT-254
-            nvram set custom_k2_init=6
+            nvram set custom_k2_init=7
             nvram commit
 
             cat << 'CFILE' > /etc/storage/k2_quick.conf
