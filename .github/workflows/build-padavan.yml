@@ -116,26 +116,22 @@ jobs:
           IDENTITY="${{ github.event.inputs.identity }}"
 
           CFG="configs/templates/${MODEL}.config"
-          if [ ! -f "$CFG" ]; then
-            CFG=$(find configs/templates -iname "${MODEL}*.config" | head -n 1)
-          fi
+          [ -f "$CFG" ] || CFG=$(find configs/templates -iname "${MODEL}*.config" | head -n 1)
 
-          # تعديل ملف القالب مباشرة (الإنجليزية + العربية فقط + تعطيل الإضافات الثقيلة + مسار toolchain)
           sed -i 's/^CONFIG_FIRMWARE_INCLUDE_LANG_.*=y/# &/' "$CFG"
           echo 'CONFIG_FIRMWARE_INCLUDE_LANG_CN=y' >> "$CFG"
           for pkg in SHADOWSOCKS ADBYBY KOOLPROXY VLMCSD KMS ALIDDNS FRPC FRPS TTYD; do
             sed -i "s/^CONFIG_FIRMWARE_INCLUDE_${pkg}=y/# CONFIG_FIRMWARE_INCLUDE_${pkg} is not set/" "$CFG"
           done
           sed -i 's|^CONFIG_TOOLCHAIN_DIR=.*|CONFIG_TOOLCHAIN_DIR=/opt/rt-n56u/toolchain-mipsel|' "$CFG"
+          grep -q '^CONFIG_TOOLCHAIN_DIR=' "$CFG" || echo 'CONFIG_TOOLCHAIN_DIR=/opt/rt-n56u/toolchain-mipsel' >> "$CFG"
 
-          # 1) تثبيت الـ IP الافتراضي وإفراغ باسورد الواي فاي في defaults.h
           sed -i "s/#define DEF_LAN_ADDR.*/#define DEF_LAN_ADDR \"${LAN_IP}\"/" user/shared/defaults.h
           sed -i "s/#define DEF_LAN_DHCP_BEG.*/#define DEF_LAN_DHCP_BEG \"10.0.1.10\"/" user/shared/defaults.h
           sed -i "s/#define DEF_LAN_DHCP_END.*/#define DEF_LAN_DHCP_END \"10.0.1.200\"/" user/shared/defaults.h
           sed -i 's/#define DEF_WLAN_2G_PSK.*/#define DEF_WLAN_2G_PSK ""/' user/shared/defaults.h
           sed -i 's/#define DEF_WLAN_5G_PSK.*/#define DEF_WLAN_5G_PSK ""/' user/shared/defaults.h
 
-          # 2) وضع AP + إيقاف DHCP + واي فاي مفتوح بدون باسورد (2.4G و 5G) في defaults.c
           sed -i 's/"sw_mode", "1"/"sw_mode", "3"/g' user/shared/defaults.c
           sed -i 's/"dhcp_enable_x", "1"/"dhcp_enable_x", "0"/g' user/shared/defaults.c
           sed -i 's/"rt_auth_mode", "psk"/"rt_auth_mode", "open"/g' user/shared/defaults.c
@@ -144,10 +140,8 @@ jobs:
           sed -i 's/"wl_wpa_mode", "2"/"wl_wpa_mode", "0"/g' user/shared/defaults.c
           sed -i 's/"wl_channel", "0"/"wl_channel", "36"/g' user/shared/defaults.c
 
-          # 3) تضمين برنامج mndpd داخل النظام بأمان
           sed -i '/^romfs:/a \	install -D -m 755 /opt/mndpd $(ROMFSDIR)/usr/sbin/mndpd' user/scripts/Makefile
 
-          # 4) حقن تشغيل MikroTik Neighbors والـ VLAN في started_script.sh فقط
           python3 - << PYEOF
           p = "user/scripts/mtd_storage.sh"
           with open(p, "r", encoding="utf-8", errors="ignore") as f:
@@ -179,8 +173,12 @@ jobs:
         run: |
           cd /opt/rt-n56u/trunk
           MODEL="${{ github.event.inputs.model }}"
+          CFG="configs/templates/${MODEL}.config"
+          [ -f "$CFG" ] || CFG=$(find configs/templates -iname "${MODEL}*.config" | head -n 1)
+          TNAME=$(basename "$CFG" .config)
+          cp "$CFG" .config
           ./clear_tree
-          ./build_firmware "${MODEL}"
+          ./build_firmware "${TNAME}"
           ls -lh images/*.trx
 
       - name: Upload Firmware Artifact
