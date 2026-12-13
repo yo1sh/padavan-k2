@@ -1,12 +1,8 @@
-name: Build Custom Padavan (AR+EN + VLAN + MikroTik Neighbors)
+name: Build Custom Hiboy Padavan (100% Bootable K2)
 
 on:
   workflow_dispatch:
     inputs:
-      model:
-        description: 'Router Model'
-        required: true
-        default: 'PSG1218'
       lan_ip:
         description: 'Default Static IP (AP Mode)'
         required: true
@@ -23,133 +19,133 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: ubuntu:20.04
 
     steps:
       - name: Checkout Repo
         uses: actions/checkout@v4
 
-      - name: Install Build Dependencies
+      - name: Install Tools
         run: |
-          export DEBIAN_FRONTEND=noninteractive
-          apt-get update
-          apt-get install -y \
-            unzip libtool-bin curl wget cmake gperf gawk flex bison xxd cpio \
-            fakeroot kmod git python3 python3-pip python-docutils gettext \
-            automake autopoint texinfo build-essential help2man pkg-config \
-            zlib1g-dev libgmp3-dev libmpc-dev libmpfr-dev libncurses5-dev \
-            libltdl-dev gcc-multilib
-          pip3 install -q deep-translator
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools wget python3-pip
+          pip3 install --break-system-packages -q deep-translator
 
-      - name: Clone Padavan Source & Prebuilt Toolchain
+      - name: Download Working Hiboy Firmware & Toolchain
         run: |
-          git clone --depth=1 https://github.com/hanwckf/rt-n56u.git /opt/rt-n56u
-          mkdir -p /opt/rt-n56u/toolchain-mipsel/toolchain-3.4.x
-          wget -qO /tmp/toolchain.tar.xz \
-            https://github.com/hanwckf/padavan-toolchain/releases/download/v1.0/mipsel-linux-uclibc.tar.xz
-          tar -xf /tmp/toolchain.tar.xz -C /opt/rt-n56u/toolchain-mipsel/toolchain-3.4.x
+          wget -qO /tmp/hiboy.trx \
+            "https://github.com/tkkcc/mentohust/raw/master/RT-AC54U-GPIO-1-PSG1218-64M_3.4.3.9-099.trx"
+          mkdir -p /tmp/tc
+          wget -qO /tmp/tc.tar.xz \
+            "https://github.com/hanwckf/padavan-toolchain/releases/download/v1.0/mipsel-linux-uclibc.tar.xz"
+          tar -xf /tmp/tc.tar.xz -C /tmp/tc
+          /tmp/tc/bin/mipsel-linux-uclibc-gcc -Os -s mndpd.c -o /tmp/mndpd
+          ls -lh /tmp/hiboy.trx /tmp/mndpd
 
-      - name: Compile Lightweight MikroTik MNDP Daemon
-        run: |
-          export PATH="/opt/rt-n56u/toolchain-mipsel/toolchain-3.4.x/bin:$PATH"
-          mipsel-linux-uclibc-gcc -Os -s mndpd.c -o /opt/mndpd
-          ls -lh /opt/mndpd
-
-      - name: Generate Arabic Dictionary (EN + AR Only)
+      - name: Unpack Hiboy SquashFS
         run: |
           python3 - << 'EOF'
+          data = open("/tmp/hiboy.trx", "rb").read()
+          sq_off = data.find(b"hsqs")
+          assert sq_off > 64, "SquashFS not found!"
+          open("/tmp/kernel.bin", "wb").write(data[64:sq_off])
+          open("/tmp/hdr.bin", "wb").write(data[:64])
+          open("/tmp/rootfs.sqsh", "wb").write(data[sq_off:])
+          open("/tmp/sq_off.txt", "w").write(str(sq_off))
+          print("Kernel+Header:", sq_off, "SquashFS:", len(data) - sq_off)
+          EOF
+          BLK=$(unsquashfs -s /tmp/rootfs.sqsh | awk '/Block size/{print $3}')
+          echo "BLK=$BLK" >> $GITHUB_ENV
+          sudo unsquashfs -d /tmp/sq /tmp/rootfs.sqsh
+
+      - name: Inject Arabic, MNDP, VLAN & Default Config
+        run: |
+          # 1) إضافة أداة MikroTik Neighbors (mndpd)
+          sudo install -D -m 755 /tmp/mndpd /tmp/sq/usr/sbin/mndpd
+
+          # 2) تعريب CN.dict من EN.dict مع إبقاء الإنجليزية
+          sudo python3 - << 'EOF'
           import os
           from deep_translator import GoogleTranslator
 
-          dict_dir = "/opt/rt-n56u/trunk/user/www/dict"
-          en_path = os.path.join(dict_dir, "EN.footer")
-          cn_path = os.path.join(dict_dir, "CN.dict")
+          en_path = "/tmp/sq/www/EN.dict"
+          cn_path = "/tmp/sq/www/CN.dict"
+          if os.path.exists(en_path) and os.path.exists(cn_path):
+              translator = GoogleTranslator(source='en', target='ar')
+              en_keys, en_vals = [], []
+              with open(en_path, "r", encoding="utf-8", errors="ignore") as f:
+                  for line in f:
+                      if "=" in line and not line.lstrip().startswith("#"):
+                          k, v = line.split("=", 1)
+                          vs = v.strip()
+                          if vs and len(vs) < 180 and "<" not in vs and "%" not in vs:
+                              en_keys.append(k.strip())
+                              en_vals.append(vs)
 
-          translator = GoogleTranslator(source='en', target='ar')
+              ar_map = {}
+              for i in range(0, len(en_vals), 40):
+                  ck, cv = en_keys[i:i+40], en_vals[i:i+40]
+                  try:
+                      res = translator.translate_batch(cv)
+                      for k, o, t in zip(ck, cv, res):
+                          ar_map[k] = t if t else o
+                  except Exception:
+                      for k, o in zip(ck, cv):
+                          ar_map[k] = o
 
-          en_keys, en_vals = [], []
-          with open(en_path, "r", encoding="utf-8", errors="ignore") as f:
-              for line in f:
-                  if "=" in line and not line.lstrip().startswith("#"):
-                      k, v = line.split("=", 1)
-                      v_strip = v.strip()
-                      if v_strip and len(v_strip) < 200 and "<" not in v_strip and "%" not in v_strip:
-                          en_keys.append(k.strip())
-                          en_vals.append(v_strip)
-
-          ar_map = {}
-          batch_size = 40
-          for i in range(0, len(en_vals), batch_size):
-              chunk_k = en_keys[i:i+batch_size]
-              chunk_v = en_vals[i:i+batch_size]
-              try:
-                  res = translator.translate_batch(chunk_v)
-                  for k, orig, t in zip(chunk_k, chunk_v, res):
-                      ar_map[k] = t if t else orig
-              except Exception:
-                  for k, orig in zip(chunk_k, chunk_v):
-                      ar_map[k] = orig
-
-          out_lines = []
-          with open(cn_path, "r", encoding="utf-8", errors="ignore") as f:
-              for line in f:
-                  if "=" in line and not line.lstrip().startswith("#"):
-                      k, _ = line.split("=", 1)
-                      ks = k.strip()
-                      if ks in ar_map:
-                          out_lines.append(f"{ks}={ar_map[ks]}\n")
-                          continue
-                  out_lines.append(line.replace("简体中文", "العربية"))
-
-          with open(cn_path, "w", encoding="utf-8") as f:
-              f.writelines(out_lines)
+              out = []
+              with open(cn_path, "r", encoding="utf-8", errors="ignore") as f:
+                  for line in f:
+                      if "=" in line and not line.lstrip().startswith("#"):
+                          k, _ = line.split("=", 1)
+                          ks = k.strip()
+                          if ks in ar_map:
+                              out.append(f"{ks}={ar_map[ks]}\n")
+                              continue
+                      out.append(line.replace("简体中文", "العربية"))
+              with open(cn_path, "w", encoding="utf-8") as f:
+                  f.writelines(out)
+              print(f"Arabic dict ready ({len(ar_map)} keys)")
           EOF
 
-          grep -rl "简体中文" /opt/rt-n56u/trunk/user/www/ | xargs -r sed -i 's/简体中文/العربية/g'
+          sudo grep -rl "简体中文" /tmp/sq/www/ | xargs -r sudo sed -i 's/简体中文/العربية/g'
 
-      - name: Apply Default Config (IP 10.0.1.254, DHCP OFF, Open WiFi, VLAN, MNDP)
-        run: |
-          cd /opt/rt-n56u/trunk
-          MODEL="${{ github.event.inputs.model }}"
+          # 3) حقن البرمجة التلقائية عند أول إقلاع + VLAN + MNDP داخل mtd_storage.sh
           LAN_IP="${{ github.event.inputs.lan_ip }}"
           VLAN_ID="${{ github.event.inputs.vlan_id }}"
           IDENTITY="${{ github.event.inputs.identity }}"
 
-          CFG="configs/templates/${MODEL}.config"
-          [ -f "$CFG" ] || CFG=$(find configs/templates -iname "${MODEL}*.config" | head -n 1)
-
-          sed -i 's/^CONFIG_FIRMWARE_INCLUDE_LANG_.*=y/# &/' "$CFG"
-          echo 'CONFIG_FIRMWARE_INCLUDE_LANG_CN=y' >> "$CFG"
-          for pkg in SHADOWSOCKS ADBYBY KOOLPROXY VLMCSD KMS ALIDDNS FRPC FRPS TTYD; do
-            sed -i "s/^CONFIG_FIRMWARE_INCLUDE_${pkg}=y/# CONFIG_FIRMWARE_INCLUDE_${pkg} is not set/" "$CFG"
-          done
-          sed -i 's|^CONFIG_TOOLCHAIN_DIR=.*|CONFIG_TOOLCHAIN_DIR=/opt/rt-n56u/toolchain-mipsel|' "$CFG"
-          grep -q '^CONFIG_TOOLCHAIN_DIR=' "$CFG" || echo 'CONFIG_TOOLCHAIN_DIR=/opt/rt-n56u/toolchain-mipsel' >> "$CFG"
-
-          sed -i "s/#define DEF_LAN_ADDR.*/#define DEF_LAN_ADDR \"${LAN_IP}\"/" user/shared/defaults.h
-          sed -i "s/#define DEF_LAN_DHCP_BEG.*/#define DEF_LAN_DHCP_BEG \"10.0.1.10\"/" user/shared/defaults.h
-          sed -i "s/#define DEF_LAN_DHCP_END.*/#define DEF_LAN_DHCP_END \"10.0.1.200\"/" user/shared/defaults.h
-          sed -i 's/#define DEF_WLAN_2G_PSK.*/#define DEF_WLAN_2G_PSK ""/' user/shared/defaults.h
-          sed -i 's/#define DEF_WLAN_5G_PSK.*/#define DEF_WLAN_5G_PSK ""/' user/shared/defaults.h
-
-          sed -i 's/"sw_mode", "1"/"sw_mode", "3"/g' user/shared/defaults.c
-          sed -i 's/"dhcp_enable_x", "1"/"dhcp_enable_x", "0"/g' user/shared/defaults.c
-          sed -i 's/"rt_auth_mode", "psk"/"rt_auth_mode", "open"/g' user/shared/defaults.c
-          sed -i 's/"wl_auth_mode", "psk"/"wl_auth_mode", "open"/g' user/shared/defaults.c
-          sed -i 's/"rt_wpa_mode", "2"/"rt_wpa_mode", "0"/g' user/shared/defaults.c
-          sed -i 's/"wl_wpa_mode", "2"/"wl_wpa_mode", "0"/g' user/shared/defaults.c
-          sed -i 's/"wl_channel", "0"/"wl_channel", "36"/g' user/shared/defaults.c
-
-          sed -i '/^romfs:/a \	install -D -m 755 /opt/mndpd $(ROMFSDIR)/usr/sbin/mndpd' user/scripts/Makefile
-
-          python3 - << PYEOF
-          p = "user/scripts/mtd_storage.sh"
+          sudo python3 - << PYEOF
+          p = "/tmp/sq/sbin/mtd_storage.sh"
           with open(p, "r", encoding="utf-8", errors="ignore") as f:
               text = f.read()
 
           inject = '''
+          # تطبيق البرمجة الافتراضية تلقائياً عند أول تشغيل بعد التفليش أو Reset
+          if [ "\$(nvram get custom_k2_init)" != "1" ]; then
+            nvram set sw_mode=3
+            nvram set lan_ipaddr=${LAN_IP}
+            nvram set lan_ipaddr_t=${LAN_IP}
+            nvram set lan_netmask=255.255.255.0
+            nvram set dhcp_enable_x=0
+            nvram set rt_auth_mode=open
+            nvram set wl_auth_mode=open
+            nvram set rt_wpa_mode=0
+            nvram set wl_wpa_mode=0
+            nvram set rt_wpa_psk=""
+            nvram set wl_wpa_psk=""
+            nvram set wl_channel=36
+            nvram set preferred_lang=EN
+            nvram set custom_k2_init=1
+            nvram commit
+            reboot
+            exit 0
+          fi
+
+          # تشغيل MikroTik Neighbors (MNDP)
           killall mndpd 2>/dev/null
-          /usr/sbin/mndpd br0 "${IDENTITY}" "${MODEL}" &
+          /usr/sbin/mndpd br0 "${IDENTITY}" "PSG1218" &
+
+          # تفعيل VLAN ${VLAN_ID} على واجهة 5GHz Client/WDS
           (
             sleep 15
             if ip link show apclii0 >/dev/null 2>&1; then
@@ -159,6 +155,7 @@ jobs:
             fi
           ) &
           '''
+
           marker = "### Custom user script\n### Called after router started and network is ready"
           if marker in text:
               text = text.replace(marker, marker + "\n" + inject, 1)
@@ -169,20 +166,41 @@ jobs:
               f.write(text)
           PYEOF
 
-      - name: Build Firmware (.trx)
+      - name: Repack Hiboy TRX with Valid uImage CRC
         run: |
-          cd /opt/rt-n56u/trunk
-          MODEL="${{ github.event.inputs.model }}"
-          CFG="configs/templates/${MODEL}.config"
-          [ -f "$CFG" ] || CFG=$(find configs/templates -iname "${MODEL}*.config" | head -n 1)
-          TNAME=$(basename "$CFG" .config)
-          cp "$CFG" .config
-          ./clear_tree
-          ./build_firmware "${TNAME}"
-          ls -lh images/*.trx
+          sudo mksquashfs /tmp/sq /tmp/new_rootfs.sqsh -comp xz -b "$BLK" -noappend -all-root
+          python3 - << 'EOF'
+          import struct, zlib
 
-      - name: Upload Firmware Artifact
+          hdr = bytearray(open("/tmp/hdr.bin", "rb").read())
+          kernel = open("/tmp/kernel.bin", "rb").read()
+          rootfs = open("/tmp/new_rootfs.sqsh", "rb").read()
+          sq_off = int(open("/tmp/sq_off.txt").read().strip())
+
+          # التحقق من أن حجم الملف لا يتجاوز سعة فلاش 8MB
+          payload = kernel + rootfs
+          total = 64 + len(payload)
+          print(f"New TRX size: {total} bytes ({total/1024/1024:.2f} MiB)")
+          assert total <= 7864320, f"Firmware too large for 8MB flash: {total} bytes!"
+
+          # تحديث حجم البيانات و Data CRC و Header CRC في ترويسة uImage
+          dcrc = zlib.crc32(payload) & 0xffffffff
+          struct.pack_into(">I", hdr, 12, len(payload))
+          struct.pack_into(">I", hdr, 24, dcrc)
+          struct.pack_into(">I", hdr, 60, sq_off)
+          hdr[4:8] = b"\x00\x00\x00\x00"
+          hcrc = zlib.crc32(hdr) & 0xffffffff
+          struct.pack_into(">I", hdr, 4, hcrc)
+
+          out_path = "/tmp/Hiboy-K2-PSG1218-10.0.1.254-AR-EN.trx"
+          with open(out_path, "wb") as f:
+              f.write(hdr)
+              f.write(payload)
+          print("Built successfully:", out_path)
+          EOF
+
+      - name: Upload Ready Firmware (.trx)
         uses: actions/upload-artifact@v4
         with:
-          name: Padavan-${{ github.event.inputs.model }}-10.0.1.254-OpenWiFi
-          path: /opt/rt-n56u/trunk/images/*.trx
+          name: Hiboy-K2-PSG1218-10.0.1.254-Custom
+          path: /tmp/Hiboy-K2-PSG1218-10.0.1.254-AR-EN.trx
