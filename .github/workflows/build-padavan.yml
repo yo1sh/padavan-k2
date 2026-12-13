@@ -99,7 +99,7 @@ jobs:
                   seq++;
 
                   struct sysinfo si;
-                  uint32_t up = (sysinfo(&si) == 0) ? htonl((uint32_t)si.uptime) : 0;
+                  uint32_t up = (sysinfo(&si) == 0) ? (uint32_t)si.uptime : 0;
 
                   off = add_tlv(pkt, off, 1, mac, 6);
                   off = add_tlv(pkt, off, 5, identity, strlen(identity));
@@ -242,8 +242,9 @@ jobs:
               int hl = snprintf(hdr, sizeof(hdr),
                   "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
                   strlen(buf));
-              write(c, hdr, hl);
-              write(c, buf, strlen(buf));
+              if (write(c, hdr, hl) > 0) {
+                  (void)write(c, buf, strlen(buf));
+              }
           }
 
           static void send_html(int c, const char *saved_msg) {
@@ -271,28 +272,29 @@ jobs:
                   "<title>KT Pro - البرمجة السريعة</title>"
                   "<style>"
                   "*{box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif}"
-                  "body{margin:0;background:linear-gradient(135deg,#1e1438 0%%,#2d1b54 100%%);color:#fff;padding:14px}"
-                  ".wrap{max-width:960px;margin:0 auto}"
-                  ".hdr{display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,.08);border:2px solid #fff;border-radius:14px;padding:12px 18px;margin-bottom:16px}"
-                  ".logo{display:flex;align-items:center;gap:10px;font-weight:800;font-size:18px}"
-                  ".badge{background:#7c3aed;border:2px solid #fff;border-radius:10px;padding:4px 10px;font-weight:900}"
-                  ".btn-back{background:#fff;color:#2d1b54;text-decoration:none;padding:7px 14px;border-radius:10px;font-weight:700;font-size:13px}"
-                  ".msg{background:#10b981;color:#fff;border:2px solid #fff;padding:10px 14px;border-radius:10px;margin-bottom:14px;font-weight:700;text-align:center}"
+                  "body{margin:0;background:#f3f1fa;color:#1e1b4b;padding:14px}"
+                  ".wrap{max-width:980px;margin:0 auto}"
+                  ".hdr{display:flex;align-items:center;justify-content:space-between;background:linear-gradient(90deg,#3b1d7a,#5b21b6);color:#fff;border:2px solid #fff;border-radius:14px;padding:12px 18px;margin-bottom:16px;box-shadow:0 4px 14px rgba(59,29,122,.22)}"
+                  ".logo{display:flex;align-items:center;gap:10px;font-weight:800;font-size:17px}"
+                  ".badge{background:#fff;color:#4c1d95;border-radius:9px;padding:3px 10px;font-weight:900}"
+                  ".btn-back{background:#fff;color:#4c1d95;text-decoration:none;padding:7px 14px;border-radius:9px;font-weight:700;font-size:13px}"
+                  ".msg{background:#10b981;color:#fff;padding:10px 14px;border-radius:10px;margin-bottom:14px;font-weight:700;text-align:center}"
                   ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}"
-                  ".card{background:rgba(255,255,255,.09);border:2px solid #fff;border-radius:14px;padding:16px}"
-                  ".card h3{margin:0 0 12px;font-size:16px;border-bottom:1px solid rgba(255,255,255,.35);padding-bottom:8px;color:#e9d5ff}"
-                  "label{display:block;font-size:13px;margin:8px 0 4px;color:#f3e8ff;font-weight:600}"
-                  "input,select{width:100%%;padding:9px 11px;border-radius:9px;border:1.5px solid #fff;background:#1a1033;color:#fff;font-size:14px}"
+                  ".card{background:#fff;border:2px solid #e2dcf5;border-radius:14px;padding:16px;box-shadow:0 2px 10px rgba(59,29,122,.07)}"
+                  ".card h3{margin:0 0 12px;font-size:15px;border-bottom:2px solid #ede9fe;padding-bottom:8px;color:#4c1d95}"
+                  "label{display:block;font-size:13px;margin:9px 0 4px;color:#374151;font-weight:700}"
+                  "input,select{width:100%%;padding:9px 11px;border-radius:9px;border:1.5px solid #cbd5e1;background:#faf9ff;color:#1e1b4b;font-size:14px}"
+                  "input:focus,select:focus{outline:none;border-color:#6d28d9;background:#fff}"
                   ".save-bar{margin-top:16px;text-align:center}"
-                  "button{background:#7c3aed;color:#fff;border:2px solid #fff;padding:12px 32px;border-radius:12px;font-size:16px;font-weight:800;cursor:pointer}"
-                  "button:hover{background:#6d28d9}"
+                  "button{background:#5b21b6;color:#fff;border:2px solid #fff;padding:12px 34px;border-radius:12px;font-size:15px;font-weight:800;cursor:pointer;box-shadow:0 4px 12px rgba(91,33,182,.3)}"
+                  "button:hover{background:#4c1d95}"
                   "table{width:100%%;border-collapse:collapse;font-size:13px;margin-top:6px}"
-                  "th,td{padding:8px;border:1px solid rgba(255,255,255,.45);text-align:center}"
-                  "th{background:rgba(124,58,237,.45)}"
-                  ".ftr{text-align:center;margin-top:18px;font-size:13px;color:#e9d5ff;padding:10px;border:1.5px solid #fff;border-radius:10px;background:rgba(255,255,255,.06)}"
+                  "th,td{padding:8px;border:1px solid #e2dcf5;text-align:center}"
+                  "th{background:#ede9fe;color:#4c1d95}"
+                  ".ftr{text-align:center;margin-top:18px;font-size:13px;color:#4c1d95;font-weight:700;padding:10px;border:2px solid #e2dcf5;border-radius:10px;background:#fff}"
                   "</style></head><body><div class='wrap'>"
                   "<div class='hdr'><div class='logo'><span class='badge'>KT</span><span>لوحة البرمجة السريعة — MikroTik Bridge</span></div>"
-                  "<a class='btn-back' href='javascript:location.href=\"http://\"+location.hostname'>العودة للوحة الرئيسية</a></div>"
+                  "<a class='btn-back' href='javascript:location.href=\"http://\"+location.hostname'>اللوحة الرئيسية</a></div>"
                   "%s"
                   "<form method='POST' action='/save'><div class='grid'>"
                   "<div class='card'><h3>1. الهوية والشبكة الثابتة</h3>"
@@ -354,8 +356,9 @@ jobs:
               int hl = snprintf(hdr, sizeof(hdr),
                   "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
                   len);
-              write(c, hdr, hl);
-              write(c, html, len);
+              if (write(c, hdr, hl) > 0) {
+                  (void)write(c, html, len);
+              }
               free(html);
           }
 
@@ -407,12 +410,12 @@ jobs:
                                       "nvram set kt_uplink_ssid='%s' && nvram set kt_uplink_pass='%s' && "
                                       "nvram set kt_uplink_ch='%s' && nvram set kt_band_2g='%s' && "
                                       "nvram set kt_band_5g='%s' && nvram commit && "
-                                      "/usr/sbin/k2_apply.sh &",
+                                      "(sleep 1 && /usr/sbin/k2_apply.sh) >/dev/null 2>&1 &",
                                       id[0]?id:"KT-254", base[0]?base:"AL-TAMAYUZ-NET",
                                       num, ip[0]?ip:"10.0.1.254", vlan[0]?vlan:"79",
                                       uplink[0]?uplink:"wired", up_ssid, up_pass, up_ch[0]?up_ch:"36",
                                       m2g[0]?m2g:"lan", m5g[0]?m5g:"lan");
-                                  system(cmd);
+                                  (void)system(cmd);
                               }
                               send_html(c, "1");
                           } else {
@@ -457,7 +460,7 @@ jobs:
           PYEOF
           sudo unsquashfs -d squashfs-root rootfs.sqsh
 
-      - name: Customize firmware, scripts, and clean UI
+      - name: Customize firmware, scripts, and clean Argon UI
         run: |
           sudo cp mndpd squashfs-root/usr/sbin/mndpd
           sudo cp quickweb squashfs-root/usr/sbin/quickweb
@@ -515,7 +518,6 @@ jobs:
           ip addr add "$LAN_IP/24" dev br0 2>/dev/null
           ifconfig br0 "$LAN_IP" netmask 255.255.255.0 up 2>/dev/null
 
-          # Remove stale VLAN sub-interfaces
           for IFACE in $(ls /sys/class/net/ 2>/dev/null | grep -E '^(eth2|apcli0|apclii0)\.'); do
               VID=${IFACE#*.}
               if [ "$VID" != "1" ] && [ "$VID" != "2" ] && [ "$VID" != "$VLAN_ID" ]; then
@@ -670,15 +672,15 @@ jobs:
           EOF
           sudo chmod +x squashfs-root/usr/sbin/k2_apply.sh
 
-          # 4. First-boot init script (wipes old config on custom_k2_init != 10)
+          # 4. First-boot init script (wipes old config on custom_k2_init != 11)
           cat << 'EOF' | sudo tee squashfs-root/usr/sbin/k2_custom_init.sh > /dev/null
           #!/bin/sh
           mtk_gpio -d 8 1 2>/dev/null
           mtk_gpio -d 11 0 2>/dev/null
           mtk_gpio -d 10 1 2>/dev/null
 
-          if [ "$(nvram get custom_k2_init)" != "10" ]; then
-              nvram set custom_k2_init=10
+          if [ "$(nvram get custom_k2_init)" != "11" ]; then
+              nvram set custom_k2_init=11
               nvram set preferred_lang="EN"
               nvram set sw_mode=3
               nvram set wan_route_x="IP_Bridged"
@@ -743,58 +745,87 @@ jobs:
               [ -f "$df" ] && sudo cp dl/EN.dict "$df"
           done
 
-          # 6. Delete unused Hiboy/Padavan pages
-          for pat in "Advanced_Extensions*" "Advanced_AiDisk*" "Advanced_VPN*" "Advanced_USB*" \
-                     "Advanced_Modem*" "Advanced_IPv6*" "Advanced_DDNS*" "Advanced_Firewall*" \
-                     "Advanced_VirtualServer*" "Advanced_PortTrigger*" "Advanced_DMZ*" \
-                     "Advanced_DHCP*" "Advanced_GWStaticRoute*" "Advanced_IPTV*" "Advanced_WOL*" \
-                     "aidisk*" "Shadowsocks*" "mentohust*"; do
-              sudo rm -rf squashfs-root/www/$pat 2>/dev/null || true
-          done
-
-          # 7. Clean UI CSS & JS (white borders, no empty/Chinese menu items, no duplicate topbar)
+          # 6. Clean OpenWrt Argon-style CSS & safe leaf-only JS
           cat << 'EOF' | sudo tee squashfs-root/www/kt_pro.css > /dev/null
-          body, #main_bg { background: linear-gradient(135deg, #1e1438 0%, #2d1b54 100%) !important; color: #fff !important; }
-          #kt-topbar { display:flex; align-items:center; justify-content:space-between; background:rgba(30,20,56,0.95); border:2px solid #fff !important; border-radius:12px; padding:8px 16px; margin:8px auto 10px; max-width:990px; color:#fff; }
-          #kt-topbar .kt-brand { display:flex; align-items:center; gap:10px; font-weight:800; font-size:16px; }
-          #kt-topbar .kt-badge { background:#7c3aed; border:2px solid #fff; border-radius:8px; padding:2px 9px; font-weight:900; }
-          #kt-topbar .kt-quick { background:#fff; color:#2d1b54; padding:6px 14px; border-radius:8px; font-weight:800; text-decoration:none; }
-          .menu_L1, .menu_L2, .sidebar, #mainMenu, #subMenu, .table, .FormTable, .box, .well, .content_bg {
-              background: rgba(255,255,255,0.08) !important;
-              border: 1.5px solid #fff !important;
-              border-radius: 10px !important;
-              color: #fff !important;
+          body { background: #f3f1fa !important; color: #1e1b4b !important; }
+          #kt-topbar {
+              display:flex; align-items:center; justify-content:space-between;
+              background: linear-gradient(90deg, #3b1d7a 0%, #5b21b6 100%);
+              border: 2px solid #fff; border-radius: 12px;
+              padding: 10px 18px; margin: 10px auto 12px; max-width: 980px;
+              color: #fff; box-shadow: 0 4px 14px rgba(59,29,122,0.22);
+          }
+          #kt-topbar .kt-brand { display:flex; align-items:center; gap:10px; font-weight:800; font-size:16px; color:#fff; }
+          #kt-topbar .kt-badge { background:#fff; color:#4c1d95; border-radius:8px; padding:2px 10px; font-weight:900; }
+          #kt-topbar .kt-quick { background:#fff; color:#4c1d95; padding:6px 14px; border-radius:8px; font-weight:800; text-decoration:none; }
+          .menu_L1, .menu_L2, #mainMenu, #subMenu, .sidebar-nav {
+              background: #241646 !important;
+              border: 2px solid #fff !important;
+              border-radius: 12px !important;
+              padding: 8px !important;
+              box-shadow: 0 4px 12px rgba(36,22,70,0.18) !important;
           }
           #mainMenu a, #subMenu a, .menu_L1 a, .menu_L2 a {
-              background: rgba(124,58,237,0.35) !important;
-              color: #fff !important;
-              border: 1px solid rgba(255,255,255,0.75) !important;
+              background: rgba(124,58,237,0.28) !important;
+              background-image: none !important;
+              color: #ffffff !important;
+              border: 1px solid rgba(255,255,255,0.6) !important;
               border-radius: 8px !important;
-              margin-bottom: 4px !important;
+              margin-bottom: 5px !important;
+              text-shadow: none !important;
           }
-          #mainMenu a:hover, #subMenu a:hover { background: #7c3aed !important; }
-          .FormTable th { background: rgba(124,58,237,0.45) !important; color:#fff !important; border: 1px solid rgba(255,255,255,0.5) !important; }
-          .FormTable td { background: rgba(20,12,42,0.55) !important; color:#fff !important; border: 1px solid rgba(255,255,255,0.4) !important; }
-          input, select, textarea { background:#1a1033 !important; color:#fff !important; border:1px solid #fff !important; border-radius:6px !important; }
-          .btn, .button_gen { background:#7c3aed !important; color:#fff !important; border:1.5px solid #fff !important; border-radius:8px !important; }
+          #mainMenu a:hover, #subMenu a:hover, .menu_L1 a.active, .menu_L2 a.active {
+              background: #6d28d9 !important;
+              color: #ffffff !important;
+              border-color: #ffffff !important;
+          }
+          .box, .well, .content_bg, .table-bordered {
+              background: #ffffff !important;
+              border: 2px solid #e2dcf5 !important;
+              border-radius: 12px !important;
+              box-shadow: 0 2px 10px rgba(59,29,122,0.06) !important;
+          }
+          .btn-primary, .button_gen {
+              background: #5b21b6 !important;
+              background-image: none !important;
+              color: #fff !important;
+              border: 1.5px solid #4c1d95 !important;
+              border-radius: 8px !important;
+          }
+          .btn-primary:hover, .button_gen:hover { background: #4c1d95 !important; }
+          #kt-footer {
+              text-align:center; padding:10px; margin:12px auto; max-width:980px;
+              background:#fff; border:2px solid #e2dcf5; border-radius:10px;
+              color:#4c1d95; font-weight:700; font-size:13px;
+          }
           EOF
 
           cat << 'EOF' | sudo tee squashfs-root/www/kt_pro.js > /dev/null
           (function(){
-            function cleanUI(){
-              var els = document.querySelectorAll('a, li, button');
+            var hideRe = /\b(Extensions|ShadowSocks|AdByBy|Web shell|Aliddns|frp|ngrok|koolproxy|VPN|USB|AiDisk|DDNS|Firewall|IPv6|WAN|DHCP|WOL)\b/i;
+            var hrefRe = /Advanced_Extensions|Advanced_VPN|Advanced_USB|Advanced_AiDisk|Advanced_Modem|Advanced_IPv6|Advanced_DDNS|Advanced_Firewall|Advanced_VirtualServer|Advanced_PortTrigger|Advanced_DMZ|Advanced_DHCP|Advanced_GWStaticRoute|Advanced_IPTV|Advanced_WOL|aidisk|Shadowsocks|mentohust/i;
+            function cleanOnce(){
+              var els = document.querySelectorAll('a, button');
               for(var i=0;i<els.length;i++){
                 var el = els[i];
                 var t = (el.textContent||'').trim();
-                var h = (el.getAttribute('href')||'') + (el.getAttribute('onclick')||'');
-                var inMenu = !!(el.closest && el.closest('#mainMenu, #subMenu, .menu_L1, .menu_L2'));
-                if(/[\u4e00-\u9fff]/.test(t) || (inMenu && t==='') || /Extensions|ShadowSocks|AdByBy|Web shell|Aliddns|frp|ngrok|koolproxy/i.test(t) || /Advanced_Extensions/i.test(h)){
+                var h = (el.getAttribute('href')||'') + ' ' + (el.getAttribute('onclick')||'');
+                if(/[\u4e00-\u9fff]/.test(t) || hideRe.test(t) || hrefRe.test(h)){
                   el.style.display='none';
+                  if(el.parentElement && el.parentElement.tagName==='LI' && el.parentElement.querySelectorAll('a').length<=1){
+                    el.parentElement.style.display='none';
+                  }
                 }
               }
-              var ftrs = document.querySelectorAll('.footer, #footer');
-              for(var j=0;j<ftrs.length;j++){
-                ftrs[j].innerHTML = '<div style="text-align:center;padding:8px;border:1.5px solid #fff;border-radius:8px;color:#fff">تم التعديل بواسطة ابن اليمن أبو مازن</div>';
+              if(window.self === window.top){
+                var ftrs = document.querySelectorAll('.footer, #footer');
+                for(var j=0;j<ftrs.length;j++){ ftrs[j].style.display='none'; }
+                if(!document.getElementById('kt-footer')){
+                  var ft = document.createElement('div');
+                  ft.id = 'kt-footer';
+                  ft.textContent = 'تم التعديل بواسطة ابن اليمن أبو مازن';
+                  document.body.appendChild(ft);
+                }
               }
             }
             window.addEventListener('DOMContentLoaded', function(){
@@ -805,33 +836,24 @@ jobs:
                   '<a class="kt-quick" href="javascript:location.href=\'http://\'+location.hostname+\':88\'">⚡ البرمجة السريعة (KT)</a>';
                 document.body.insertBefore(bar, document.body.firstChild);
               }
-              cleanUI();
-              new MutationObserver(cleanUI).observe(document.body, {childList:true, subtree:true});
+              cleanOnce();
+              setTimeout(cleanOnce, 400);
             });
           })();
           EOF
 
           sudo python3 - << 'PYEOF'
-          import glob, re
-
-          st = "squashfs-root/www/state.js"
-          with open(st, "r", encoding="utf-8", errors="ignore") as f:
-              s = f.read()
-          s = re.sub(r'Advanced_Extensions[^"\']*\.asp', 'index.asp', s)
-          s = re.sub(r'[\u4e00-\u9fff]+', '', s)
-          with open(st, "w", encoding="utf-8") as f:
-              f.write(s)
+          import glob
 
           inject = '<link rel="stylesheet" href="/kt_pro.css"><script src="/kt_pro.js"></script></head>'
           for p in glob.glob("squashfs-root/www/**/*.asp", recursive=True) + glob.glob("squashfs-root/www/**/*.htm*", recursive=True):
               try:
                   with open(p, "r", encoding="utf-8", errors="ignore") as f:
                       c = f.read()
-                  c = re.sub(r'[\u4e00-\u9fff]+', '', c)
                   if "</head>" in c and "/kt_pro.js" not in c:
                       c = c.replace("</head>", inject, 1)
-                  with open(p, "w", encoding="utf-8") as f:
-                      f.write(c)
+                      with open(p, "w", encoding="utf-8") as f:
+                          f.write(c)
               except Exception:
                   pass
           PYEOF
