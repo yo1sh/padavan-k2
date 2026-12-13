@@ -7,32 +7,24 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Install build tools
+      - name: Install tools & download files
         run: |
-          sudo apt-get update
-          sudo apt-get install -y squashfs-tools u-boot-tools xz-utils python3 wget curl binutils
+          sudo apt-get update && sudo apt-get install -y squashfs-tools xz-utils python3 wget
+          mkdir -p dl tc
+          wget -qO dl/hiboy.trx "https://github.com/tkkcc/mentohust/raw/master/RT-AC54U-GPIO-1-PSG1218-64M_3.4.3.9-099.trx"
+          wget -qO dl/tc.tar.xz "https://github.com/hanwckf/padavan-toolchain/releases/download/v1.0/mipsel-linux-uclibc.tar.xz"
+          tar -xf dl/tc.tar.xz -C tc
+          wget -qO dl/EN.h "https://raw.githubusercontent.com/hanwckf/rt-n56u/master/trunk/user/www/dict/EN.header"
+          wget -qO dl/EN.f "https://raw.githubusercontent.com/hanwckf/rt-n56u/master/trunk/user/www/dict/EN.footer"
+          cat dl/EN.h dl/EN.f > dl/EN.dict
 
-      - name: Download Hiboy firmware, toolchain, and EN dict
+      - name: Compile mndpd & quickweb
         run: |
-          mkdir -p dl toolchain
-          wget -O dl/hiboy.trx "https://github.com/tkkcc/mentohust/raw/master/RT-AC54U-GPIO-1-PSG1218-64M_3.4.3.9-099.trx"
-          wget -O dl/toolchain.tar.xz "https://github.com/hanwckf/padavan-toolchain/releases/download/v1.0/mipsel-linux-uclibc.tar.xz"
-          tar -xf dl/toolchain.tar.xz -C toolchain
-          wget -O dl/EN.header "https://raw.githubusercontent.com/hanwckf/rt-n56u/master/trunk/user/www/dict/EN.header"
-          wget -O dl/EN.footer "https://raw.githubusercontent.com/hanwckf/rt-n56u/master/trunk/user/www/dict/EN.footer"
-          cat dl/EN.header dl/EN.footer > dl/EN.dict
-
-      - name: Compile mndpd and quickweb
-        run: |
-          CC=$(find toolchain -name "mipsel-linux-uclibc-gcc" | head -n1)
-          echo "Using compiler: $CC"
-
-          cat << 'EOF' > mndpd_kt.c
+          CC=$(find tc -name "mipsel-linux-uclibc-gcc" | head -n1)
+          cat << 'EOF' > mndpd.c
           #include <stdio.h>
-          #include <stdlib.h>
           #include <string.h>
           #include <unistd.h>
           #include <stdint.h>
@@ -41,81 +33,27 @@ jobs:
           #include <sys/ioctl.h>
           #include <sys/sysinfo.h>
           #include <net/if.h>
-
-          static int add_tlv(uint8_t *buf, int off, uint16_t type, const void *val, uint16_t len) {
-              uint16_t t = htons(type), l = htons(len);
-              memcpy(buf + off, &t, 2);
-              memcpy(buf + off + 2, &l, 2);
-              memcpy(buf + off + 4, val, len);
-              return off + 4 + len;
-          }
-
-          int main(int argc, char **argv) {
-              const char *ifname = (argc > 1) ? argv[1] : "br0";
-              const char *identity = (argc > 2) ? argv[2] : "KT-254";
-              const char *board = (argc > 3) ? argv[3] : "PSG1218";
-              const char *bind_ip = (argc > 4) ? argv[4] : "";
-              const char *version = "KT-K2-Pro";
-              const char *platform = "Phicomm-K2";
-
-              int fd = socket(AF_INET, SOCK_DGRAM, 0);
-              if (fd < 0) return 1;
-
-              int yes = 1;
-              setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-              setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
-              setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, ifname, strlen(ifname));
-
-              if (bind_ip[0] != '\0') {
-                  struct sockaddr_in src;
-                  memset(&src, 0, sizeof(src));
-                  src.sin_family = AF_INET;
-                  src.sin_port = htons(5678);
-                  if (inet_aton(bind_ip, &src.sin_addr) != 0) {
-                      bind(fd, (struct sockaddr *)&src, sizeof(src));
-                  }
-              }
-
-              struct ifreq ifr;
-              memset(&ifr, 0, sizeof(ifr));
-              strncpy(ifr.ifr_name, ifname, IFNAMSIZ - 1);
-              uint8_t mac[6] = {0};
-              if (ioctl(fd, SIOCGIFHWADDR, &ifr) == 0)
-                  memcpy(mac, ifr.ifr_hwaddr.sa_data, 6);
-
-              struct sockaddr_in dst;
-              memset(&dst, 0, sizeof(dst));
-              dst.sin_family = AF_INET;
-              dst.sin_port = htons(5678);
-              dst.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-
-              uint16_t seq = 1;
-              while (1) {
-                  uint8_t pkt[512];
-                  int off = 0;
-                  pkt[off++] = 0; pkt[off++] = 0;
-                  pkt[off++] = (seq >> 8) & 0xFF;
-                  pkt[off++] = seq & 0xFF;
-                  seq++;
-
-                  struct sysinfo si;
-                  uint32_t up = (sysinfo(&si) == 0) ? (uint32_t)si.uptime : 0;
-
-                  off = add_tlv(pkt, off, 1, mac, 6);
-                  off = add_tlv(pkt, off, 5, identity, strlen(identity));
-                  off = add_tlv(pkt, off, 7, version, strlen(version));
-                  off = add_tlv(pkt, off, 8, platform, strlen(platform));
-                  off = add_tlv(pkt, off, 10, &up, 4);
-                  off = add_tlv(pkt, off, 12, board, strlen(board));
-                  off = add_tlv(pkt, off, 16, ifname, strlen(ifname));
-
-                  sendto(fd, pkt, off, 0, (struct sockaddr *)&dst, sizeof(dst));
-                  sleep(20);
-              }
-              return 0;
+          static int tlv(uint8_t *b,int o,uint16_t t,const void *v,uint16_t l){uint16_t T=htons(t),L=htons(l);memcpy(b+o,&T,2);memcpy(b+o+2,&L,2);memcpy(b+o+4,v,l);return o+4+l;}
+          int main(int c,char **v){
+            const char *ifn=c>1?v[1]:"br0",*id=c>2?v[2]:"KT-254",*bd=c>3?v[3]:"PSG1218",*ip=c>4?v[4]:"";
+            int fd=socket(AF_INET,SOCK_DGRAM,0),y=1; if(fd<0)return 1;
+            setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&y,4); setsockopt(fd,SOL_SOCKET,SO_BROADCAST,&y,4);
+            setsockopt(fd,SOL_SOCKET,SO_BINDTODEVICE,ifn,strlen(ifn));
+            if(ip[0]){struct sockaddr_in s={0};s.sin_family=AF_INET;s.sin_port=htons(5678);if(inet_aton(ip,&s.sin_addr))bind(fd,(struct sockaddr*)&s,sizeof(s));}
+            struct ifreq r={0}; strncpy(r.ifr_name,ifn,IFNAMSIZ-1); uint8_t m[6]={0};
+            if(ioctl(fd,SIOCGIFHWADDR,&r)==0)memcpy(m,r.ifr_hwaddr.sa_data,6);
+            struct sockaddr_in d={0}; d.sin_family=AF_INET; d.sin_port=htons(5678); d.sin_addr.s_addr=htonl(INADDR_BROADCAST);
+            uint16_t q=1;
+            while(1){
+              uint8_t p[512]; int o=0; p[o++]=0;p[o++]=0;p[o++]=q>>8;p[o++]=q&255;q++;
+              struct sysinfo si; uint32_t up=sysinfo(&si)==0?(uint32_t)si.uptime:0;
+              o=tlv(p,o,1,m,6); o=tlv(p,o,5,id,strlen(id)); o=tlv(p,o,7,"KT-K2-Pro",9);
+              o=tlv(p,o,8,"Phicomm-K2",10); o=tlv(p,o,10,&up,4); o=tlv(p,o,12,bd,strlen(bd)); o=tlv(p,o,16,ifn,strlen(ifn));
+              sendto(fd,p,o,0,(struct sockaddr*)&d,sizeof(d)); sleep(20);
+            }
           }
           EOF
-          "$CC" -Os -s mndpd_kt.c -o mndpd
+          "$CC" -Os -s mndpd.c -o mndpd
 
           cat << 'EOF' > quickweb.c
           #include <stdio.h>
@@ -126,771 +64,236 @@ jobs:
           #include <signal.h>
           #include <arpa/inet.h>
           #include <sys/socket.h>
-          #include <sys/wait.h>
-
-          static void urldecode(char *dst, const char *src) {
-              char a, b;
-              while (*src) {
-                  if ((*src == '%') && ((a = src[1]) && (b = src[2])) &&
-                      (((a >= '0' && a <= '9') || (a >= 'a' && a <= 'f') || (a >= 'A' && a <= 'F')) &&
-                       ((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')))) {
-                      if (a >= 'a') a -= 'a' - 'A';
-                      if (a >= 'A') a -= ('A' - 10); else a -= '0';
-                      if (b >= 'a') b -= 'a' - 'A';
-                      if (b >= 'A') b -= ('A' - 10); else b -= '0';
-                      *dst++ = 16 * a + b;
-                      src += 3;
-                  } else if (*src == '+') {
-                      *dst++ = ' ';
-                      src++;
-                  } else {
-                      *dst++ = *src++;
-                  }
-              }
-              *dst = '\0';
+          static void udec(char *d,const char *s){char a,b;while(*s){if(*s=='%'&&(a=s[1])&&(b=s[2])&&((a>='0'&&a<='9')||(a>='a'&&a<='f')||(a>='A'&&a<='F'))&&((b>='0'&&b<='9')||(b>='a'&&b<='f')||(b>='A'&&b<='F'))){a=a>='a'?a-'a'+10:(a>='A'?a-'A'+10:a-'0');b=b>='a'?b-'a'+10:(b>='A'?b-'A'+10:b-'0');*d++=16*a+b;s+=3;}else if(*s=='+'){*d++=' ';s++;}else *d++=*s++;}*d=0;}
+          static void clean(char *s){for(;*s;s++)if(strchr("'\"`$;|&\r\n",*s))*s='_';}
+          static void kv(const char *b,const char *k,char *o,size_t m){o[0]=0;size_t kl=strlen(k);while(b&&*b){if(!strncmp(b,k,kl)&&b[kl]=='='){const char *v=b+kl+1,*e=strchr(v,'&');size_t l=e?(size_t)(e-v):strlen(v);char t[256];if(l>=sizeof(t))l=sizeof(t)-1;if(l>=m)l=m-1;memcpy(t,v,l);t[l]=0;udec(o,t);clean(o);return;}b=strchr(b,'&');if(b)b++;}}
+          static void nv(const char *k,char *o,size_t m,const char *df){char c[96];snprintf(c,96,"nvram get %s 2>/dev/null",k);FILE *f=popen(c,"r");o[0]=0;if(f){if(fgets(o,m,f))o[strcspn(o,"\r\n")]=0;pclose(f);}if(!o[0]&&df)snprintf(o,m,"%s",df);}
+          static int rdhttp(int c,char *r,size_t mx){int t=0,cl=0;char *he=0;while(t<(int)mx-1){int n=read(c,r+t,mx-1-t);if(n<=0)break;t+=n;r[t]=0;if((he=strstr(r,"\r\n\r\n")))break;}if(!he)return t;for(char *p=r;p<he;){if(!strncasecmp(p,"Content-Length:",15)){cl=atoi(p+15);break;}char *nl=strstr(p,"\r\n");if(!nl)break;p=nl+2;}int hb=(int)((he+4)-r);while(cl>0&&(t-hb)<cl&&t<(int)mx-1){int n=read(c,r+t,mx-1-t);if(n<=0)break;t+=n;r[t]=0;}return t;}
+          static void send_cli(int c){FILE *f=popen("/usr/sbin/k2_clients.sh","r");char b[4096],h[200];size_t n=f?fread(b,1,4095,f):0;if(f)pclose(f);b[n]=0;if(!n)strcpy(b,"[]");int hl=snprintf(h,200,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",strlen(b));if(write(c,h,hl)>0)(void)write(c,b,strlen(b));}
+          static void send_pg(int c,int ok){
+            char id[64],bs[64],nm[16],ip[32],vl[16],up[16],us[64],uw[64],uc[16],m2[16],m5[16];
+            nv("kt_identity",id,64,"KT-254"); nv("kt_base_ssid",bs,64,"AL-TAMAYUZ-NET"); nv("kt_dev_num",nm,16,"");
+            nv("lan_ipaddr",ip,32,"10.0.1.254"); nv("kt_vlan_id",vl,16,"79"); nv("kt_uplink_mode",up,16,"wired");
+            nv("kt_uplink_ssid",us,64,""); nv("kt_uplink_pass",uw,64,""); nv("kt_uplink_ch",uc,16,"36");
+            nv("kt_band_2g",m2,16,"lan"); nv("kt_band_5g",m5,16,"lan");
+            char *h=malloc(16384); if(!h)return;
+            int l=snprintf(h,16384,
+              "<!DOCTYPE html><html lang='ar' dir='rtl'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>KT Pro</title>"
+              "<style>*{box-sizing:border-box;font-family:system-ui,sans-serif}body{margin:0;background:#f3f1fa;color:#1e1b4b;padding:12px}"
+              ".w{max-width:920px;margin:auto}.hd{display:flex;justify-content:space-between;align-items:center;background:linear-gradient(90deg,#3b1d7a,#5b21b6);color:#fff;border:2px solid #fff;border-radius:12px;padding:10px 16px;margin-bottom:14px}"
+              ".bd{background:#fff;color:#4c1d95;border-radius:8px;padding:2px 9px;font-weight:900;margin-left:8px}.bk{background:#fff;color:#4c1d95;text-decoration:none;padding:6px 12px;border-radius:8px;font-weight:700;font-size:13px}"
+              ".ok{background:#10b981;color:#fff;padding:9px;border-radius:10px;margin-bottom:12px;text-align:center;font-weight:700}"
+              ".g{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}"
+              ".c{background:#fff;border:2px solid #dcd3f7;border-radius:12px;padding:14px}.c h3{margin:0 0 10px;font-size:15px;color:#4c1d95;border-bottom:2px solid #ede9fe;padding-bottom:6px}"
+              "label{display:block;font-size:13px;margin:8px 0 3px;font-weight:700}input,select{width:100%%;padding:8px;border:1.5px solid #cbd5e1;border-radius:8px;background:#faf9ff;color:#1e1b4b}"
+              "button{background:#5b21b6;color:#fff;border:2px solid #fff;padding:10px 28px;border-radius:10px;font-size:15px;font-weight:800;cursor:pointer}"
+              "table{width:100%%;border-collapse:collapse;font-size:13px;margin-top:6px}th,td{padding:6px;border:1px solid #dcd3f7;text-align:center}th{background:#ede9fe;color:#4c1d95}"
+              ".ft{text-align:center;margin-top:14px;padding:9px;background:#fff;border:2px solid #dcd3f7;border-radius:10px;color:#4c1d95;font-weight:700;font-size:13px}</style></head><body><div class='w'>"
+              "<div class='hd'><div><span class='bd'>KT</span><b>البرمجة السريعة — MikroTik Bridge</b></div><a class='bk' href='javascript:location.href=\"http://\"+location.hostname'>اللوحة الرئيسية</a></div>%s"
+              "<form method='POST' action='/save'><div class='g'>"
+              "<div class='c'><h3>1. الهوية والـ IP الثابت</h3><label>اسم الجهاز (Neighbors)</label><input name='id' value='%s'><label>اسم الشبكة (SSID)</label><input name='base' value='%s'><label>رقم الموقع (أرقام فقط)</label><input name='num' type='number' value='%s'><label>IP الثابت</label><input name='ip' value='%s'></div>"
+              "<div class='c'><h3>2. الاستقبال من المايكروتك</h3><label>نوع الاستقبال</label><select name='uplink' id='u' onchange='tu()'>"
+              "<option value='wired' %s>سلكي (كابل - ماكات حقيقية)</option><option value='w5g_wds' %s>لاسلكي 5G WDS (ماكات حقيقية)</option><option value='w2g_wds' %s>لاسلكي 2.4G WDS (ماكات حقيقية)</option><option value='w5g' %s>لاسلكي 5G AP-Client</option><option value='w2g' %s>لاسلكي 2.4G AP-Client</option></select>"
+              "<div id='ub'><label>اسم شبكة الاستقبال</label><input name='up_ssid' value='%s'><label>كلمة المرور (اختياري)</label><input name='up_pass' value='%s'><label>القناة</label><input name='up_ch' value='%s'></div></div>"
+              "<div class='c'><h3>3. البث والـ VLAN الحقيقي</h3><label>رقم VLAN</label><input name='vlan' id='v' type='number' min='2' max='4094' value='%s' oninput='uv()'>"
+              "<label>تردد 2.4GHz</label><select name='m2g'><option value='lan' %s>LAN مباشر</option><option value='vlan' class='vo' %s>VLAN %s</option><option value='off' %s>إيقاف</option></select>"
+              "<label>تردد 5GHz</label><select name='m5g'><option value='lan' %s>LAN مباشر</option><option value='vlan' class='vo' %s>VLAN %s</option><option value='off' %s>إيقاف</option></select></div>"
+              "<div class='c'><h3>4. متصلو الواي فاي (<span id='cn'>0</span>)</h3><button type='button' onclick='lc()' style='padding:4px 10px;font-size:12px'>تحديث</button>"
+              "<table><thead><tr><th>التردد</th><th>MAC</th><th>الإشارة</th></tr></thead><tbody id='cb'><tr><td colspan=3>...</td></tr></tbody></table></div>"
+              "</div><div style='text-align:center;margin-top:14px'><button type='submit'>حفظ وتطبيق</button></div></form>"
+              "<div class='ft'>تم التعديل بواسطة ابن اليمن أبو مازن</div></div>"
+              "<script>function uv(){var x=v.value||'79';document.querySelectorAll('.vo').forEach(e=>e.text='VLAN '+x);}function tu(){ub.style.display=u.value==='wired'?'none':'block';}"
+              "function lc(){fetch('/clients').then(r=>r.json()).then(d=>{cn.innerText=d.length;cb.innerHTML=d.length?d.map(x=>'<tr><td>'+x.band+'</td><td dir=ltr>'+x.mac+'</td><td>'+x.rssi+'</td></tr>').join(''):'<tr><td colspan=3>لا يوجد متصلون</td></tr>';}).catch(()=>{});}uv();tu();lc();</script></body></html>",
+              ok?"<div class='ok'>تم الحفظ والتطبيق بنجاح!</div>":"",id,bs,nm,ip,
+              !strcmp(up,"wired")?"selected":"",!strcmp(up,"w5g_wds")?"selected":"",!strcmp(up,"w2g_wds")?"selected":"",!strcmp(up,"w5g")?"selected":"",!strcmp(up,"w2g")?"selected":"",
+              us,uw,uc,vl,!strcmp(m2,"lan")?"selected":"",!strcmp(m2,"vlan")?"selected":"",vl,!strcmp(m2,"off")?"selected":"",
+              !strcmp(m5,"lan")?"selected":"",!strcmp(m5,"vlan")?"selected":"",vl,!strcmp(m5,"off")?"selected":"");
+            char hd[200]; int hl=snprintf(hd,200,"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",l);
+            if(write(c,hd,hl)>0)(void)write(c,h,l); free(h);
           }
-
-          static void sanitize(char *s) {
-              for (char *p = s; *p; p++) {
-                  if (*p == '\'' || *p == '"' || *p == '`' || *p == '$' || *p == ';' || *p == '&' || *p == '|' || *p == '\r' || *p == '\n')
-                      *p = '_';
-              }
-          }
-
-          static void get_kv(const char *body, const char *key, char *out, size_t maxlen) {
-              out[0] = '\0';
-              size_t klen = strlen(key);
-              const char *p = body;
-              while (p && *p) {
-                  if (strncmp(p, key, klen) == 0 && p[klen] == '=') {
-                      const char *v = p + klen + 1;
-                      const char *amp = strchr(v, '&');
-                      size_t vlen = amp ? (size_t)(amp - v) : strlen(v);
-                      if (vlen >= maxlen) vlen = maxlen - 1;
-                      char tmp[512];
-                      if (vlen >= sizeof(tmp)) vlen = sizeof(tmp) - 1;
-                      memcpy(tmp, v, vlen);
-                      tmp[vlen] = '\0';
-                      urldecode(out, tmp);
-                      sanitize(out);
-                      return;
-                  }
-                  p = strchr(p, '&');
-                  if (p) p++;
-              }
-          }
-
-          static void read_nvram(const char *key, char *out, size_t maxlen, const char *def) {
-              char cmd[128];
-              snprintf(cmd, sizeof(cmd), "nvram get %s 2>/dev/null", key);
-              FILE *fp = popen(cmd, "r");
-              out[0] = '\0';
-              if (fp) {
-                  if (fgets(out, maxlen, fp)) {
-                      out[strcspn(out, "\r\n")] = '\0';
-                  }
-                  pclose(fp);
-              }
-              if (out[0] == '\0' && def) snprintf(out, maxlen, "%s", def);
-          }
-
-          static int read_full_http(int c, char *req, size_t maxsz) {
-              int total = 0;
-              char *hdr_end = NULL;
-              while (total < (int)maxsz - 1) {
-                  int r = read(c, req + total, maxsz - 1 - total);
-                  if (r <= 0) break;
-                  total += r;
-                  req[total] = '\0';
-                  hdr_end = strstr(req, "\r\n\r\n");
-                  if (hdr_end) break;
-              }
-              if (!hdr_end) return total;
-
-              int clen = 0;
-              const char *p = req;
-              while (p < hdr_end) {
-                  if (strncasecmp(p, "Content-Length:", 15) == 0) {
-                      clen = atoi(p + 15);
-                      break;
-                  }
-                  const char *nl = strstr(p, "\r\n");
-                  if (!nl) break;
-                  p = nl + 2;
-              }
-              int hdr_bytes = (int)((hdr_end + 4) - req);
-              while (clen > 0 && (total - hdr_bytes) < clen && total < (int)maxsz - 1) {
-                  int r = read(c, req + total, maxsz - 1 - total);
-                  if (r <= 0) break;
-                  total += r;
-                  req[total] = '\0';
-              }
-              return total;
-          }
-
-          static void send_clients_json(int c) {
-              FILE *fp = popen("/usr/sbin/k2_clients.sh", "r");
-              char buf[8192];
-              size_t n = 0;
-              if (fp) {
-                  n = fread(buf, 1, sizeof(buf) - 1, fp);
-                  pclose(fp);
-              }
-              buf[n] = '\0';
-              if (n == 0) strcpy(buf, "[]");
-              char hdr[256];
-              int hl = snprintf(hdr, sizeof(hdr),
-                  "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
-                  strlen(buf));
-              if (write(c, hdr, hl) > 0) {
-                  (void)write(c, buf, strlen(buf));
-              }
-          }
-
-          static void send_html(int c, const char *saved_msg) {
-              char id[64], base[64], num[16], ip[32], vlan[16];
-              char uplink[16], up_ssid[64], up_pass[64], up_ch[16];
-              char m2g[16], m5g[16];
-
-              read_nvram("kt_identity", id, sizeof(id), "KT-254");
-              read_nvram("kt_base_ssid", base, sizeof(base), "AL-TAMAYUZ-NET");
-              read_nvram("kt_dev_num", num, sizeof(num), "");
-              read_nvram("lan_ipaddr", ip, sizeof(ip), "10.0.1.254");
-              read_nvram("kt_vlan_id", vlan, sizeof(vlan), "79");
-              read_nvram("kt_uplink_mode", uplink, sizeof(uplink), "wired");
-              read_nvram("kt_uplink_ssid", up_ssid, sizeof(up_ssid), "");
-              read_nvram("kt_uplink_pass", up_pass, sizeof(up_pass), "");
-              read_nvram("kt_uplink_ch", up_ch, sizeof(up_ch), "36");
-              read_nvram("kt_band_2g", m2g, sizeof(m2g), "lan");
-              read_nvram("kt_band_5g", m5g, sizeof(m5g), "lan");
-
-              char *html = malloc(32768);
-              if (!html) return;
-              int len = snprintf(html, 32768,
-                  "<!DOCTYPE html><html lang='ar' dir='rtl'><head><meta charset='utf-8'>"
-                  "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-                  "<title>KT Pro - البرمجة السريعة</title>"
-                  "<style>"
-                  "*{box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif}"
-                  "body{margin:0;background:#f3f1fa;color:#1e1b4b;padding:14px}"
-                  ".wrap{max-width:980px;margin:0 auto}"
-                  ".hdr{display:flex;align-items:center;justify-content:space-between;background:linear-gradient(90deg,#3b1d7a,#5b21b6);color:#fff;border:2px solid #fff;border-radius:14px;padding:12px 18px;margin-bottom:16px;box-shadow:0 4px 14px rgba(59,29,122,.22)}"
-                  ".logo{display:flex;align-items:center;gap:10px;font-weight:800;font-size:17px}"
-                  ".badge{background:#fff;color:#4c1d95;border-radius:9px;padding:3px 10px;font-weight:900}"
-                  ".btn-back{background:#fff;color:#4c1d95;text-decoration:none;padding:7px 14px;border-radius:9px;font-weight:700;font-size:13px}"
-                  ".msg{background:#10b981;color:#fff;padding:10px 14px;border-radius:10px;margin-bottom:14px;font-weight:700;text-align:center}"
-                  ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}"
-                  ".card{background:#fff;border:2px solid #e2dcf5;border-radius:14px;padding:16px;box-shadow:0 2px 10px rgba(59,29,122,.07)}"
-                  ".card h3{margin:0 0 12px;font-size:15px;border-bottom:2px solid #ede9fe;padding-bottom:8px;color:#4c1d95}"
-                  "label{display:block;font-size:13px;margin:9px 0 4px;color:#374151;font-weight:700}"
-                  "input,select{width:100%%;padding:9px 11px;border-radius:9px;border:1.5px solid #cbd5e1;background:#faf9ff;color:#1e1b4b;font-size:14px}"
-                  "input:focus,select:focus{outline:none;border-color:#6d28d9;background:#fff}"
-                  ".save-bar{margin-top:16px;text-align:center}"
-                  "button{background:#5b21b6;color:#fff;border:2px solid #fff;padding:12px 34px;border-radius:12px;font-size:15px;font-weight:800;cursor:pointer;box-shadow:0 4px 12px rgba(91,33,182,.3)}"
-                  "button:hover{background:#4c1d95}"
-                  "table{width:100%%;border-collapse:collapse;font-size:13px;margin-top:6px}"
-                  "th,td{padding:8px;border:1px solid #e2dcf5;text-align:center}"
-                  "th{background:#ede9fe;color:#4c1d95}"
-                  ".ftr{text-align:center;margin-top:18px;font-size:13px;color:#4c1d95;font-weight:700;padding:10px;border:2px solid #e2dcf5;border-radius:10px;background:#fff}"
-                  "</style></head><body><div class='wrap'>"
-                  "<div class='hdr'><div class='logo'><span class='badge'>KT</span><span>لوحة البرمجة السريعة — MikroTik Bridge</span></div>"
-                  "<a class='btn-back' href='javascript:location.href=\"http://\"+location.hostname'>اللوحة الرئيسية</a></div>"
-                  "%s"
-                  "<form method='POST' action='/save'><div class='grid'>"
-                  "<div class='card'><h3>1. الهوية والشبكة الثابتة</h3>"
-                  "<label>اسم الجهاز في Neighbors</label><input name='id' value='%s'>"
-                  "<label>اسم الشبكة الأساسي (SSID)</label><input name='base' value='%s'>"
-                  "<label>رقم الجهاز / الموقع (أرقام فقط - اختياري)</label><input name='num' type='number' placeholder='مثال: 35' value='%s'>"
-                  "<label>عنوان IP الثابت للمودم</label><input name='ip' value='%s'></div>"
-                  "<div class='card'><h3>2. وضع الاستقبال من المايكروتك</h3>"
-                  "<label>مصدر الإنترنت (Uplink)</label><select name='uplink' id='uplink' onchange='toggleUp()'>"
-                  "<option value='wired' %s>سلكي (كابل من المايكروتك - ماكات حقيقية)</option>"
-                  "<option value='w5g_wds' %s>لاسلكي 5G WDS (جسر شفاف - ماكات حقيقية)</option>"
-                  "<option value='w2g_wds' %s>لاسلكي 2.4G WDS (جسر شفاف - ماكات حقيقية)</option>"
-                  "<option value='w5g' %s>لاسلكي 5G (AP-Client)</option>"
-                  "<option value='w2g' %s>لاسلكي 2.4G (AP-Client)</option></select>"
-                  "<div id='up_box'><label>اسم شبكة المايكروتك المستقبلة (SSID)</label><input name='up_ssid' value='%s'>"
-                  "<label>كلمة المرور (اتركه فارغاً إذا مفتوح)</label><input name='up_pass' value='%s'>"
-                  "<label>القناة (Channel)</label><input name='up_ch' value='%s'></div></div>"
-                  "<div class='card'><h3>3. إعدادات البث والـ VLAN الحقيقي</h3>"
-                  "<label>رقم الفيلان (VLAN ID)</label><input name='vlan' id='vlan_id' type='number' min='2' max='4094' value='%s' oninput='updVlan()'>"
-                  "<label>شبكة 2.4GHz</label><select name='m2g' id='m2g'>"
-                  "<option value='lan' %s>بث عادي (LAN مباشر بدون VLAN)</option>"
-                  "<option value='vlan' class='vopt' %s>بث عبر VLAN %s</option>"
-                  "<option value='off' %s>إيقاف بث 2.4GHz</option></select>"
-                  "<label>شبكة 5GHz</label><select name='m5g' id='m5g'>"
-                  "<option value='lan' %s>بث عادي (LAN مباشر بدون VLAN)</option>"
-                  "<option value='vlan' class='vopt' %s>بث عبر VLAN %s</option>"
-                  "<option value='off' %s>إيقاف بث 5GHz</option></select></div>"
-                  "<div class='card'><h3>4. المتصلون بالواي فاي حالياً (<span id='cnt'>0</span>)</h3>"
-                  "<button type='button' onclick='loadCli()' style='padding:5px 12px;font-size:12px;margin-bottom:8px'>تحديث القائمة</button>"
-                  "<table><thead><tr><th>التردد</th><th>عنوان الماك (MAC)</th><th>الإشارة</th></tr></thead>"
-                  "<tbody id='cli_body'><tr><td colspan='3'>جاري الفحص...</td></tr></tbody></table></div>"
-                  "</div><div class='save-bar'><button type='submit'>حفظ وتطبيق الإعدادات الآن</button></div></form>"
-                  "<div class='ftr'>تم التعديل بواسطة ابن اليمن أبو مازن</div></div>"
-                  "<script>"
-                  "function updVlan(){var v=document.getElementById('vlan_id').value||'79';"
-                  "var els=document.querySelectorAll('.vopt');for(var i=0;i<els.length;i++){els[i].text='بث عبر VLAN '+v;}}"
-                  "function toggleUp(){var u=document.getElementById('uplink').value;"
-                  "document.getElementById('up_box').style.display=(u==='wired')?'none':'block';}"
-                  "function loadCli(){fetch('/clients').then(r=>r.json()).then(d=>{"
-                  "document.getElementById('cnt').innerText=d.length;"
-                  "var b=document.getElementById('cli_body');if(!d.length){b.innerHTML='<tr><td colspan=3>لا يوجد متصلون حالياً</td></tr>';return;}"
-                  "b.innerHTML=d.map(x=>'<tr><td>'+x.band+'</td><td dir=ltr>'+x.mac+'</td><td>'+x.rssi+'</td></tr>').join('');"
-                  "}).catch(()=>{});}"
-                  "updVlan();toggleUp();loadCli();"
-                  "</script></body></html>",
-                  saved_msg ? "<div class='msg'>تم حفظ وتطبيق الإعدادات بنجاح!</div>" : "",
-                  id, base, num, ip,
-                  strcmp(uplink,"wired")==0?"selected":"",
-                  strcmp(uplink,"w5g_wds")==0?"selected":"",
-                  strcmp(uplink,"w2g_wds")==0?"selected":"",
-                  strcmp(uplink,"w5g")==0?"selected":"",
-                  strcmp(uplink,"w2g")==0?"selected":"",
-                  up_ssid, up_pass, up_ch,
-                  vlan,
-                  strcmp(m2g,"lan")==0?"selected":"", strcmp(m2g,"vlan")==0?"selected":"", vlan, strcmp(m2g,"off")==0?"selected":"",
-                  strcmp(m5g,"lan")==0?"selected":"", strcmp(m5g,"vlan")==0?"selected":"", vlan, strcmp(m5g,"off")==0?"selected":"");
-
-              char hdr[256];
-              int hl = snprintf(hdr, sizeof(hdr),
-                  "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
-                  len);
-              if (write(c, hdr, hl) > 0) {
-                  (void)write(c, html, len);
-              }
-              free(html);
-          }
-
-          int main(void) {
-              signal(SIGCHLD, SIG_IGN);
-              int s = socket(AF_INET, SOCK_STREAM, 0);
-              int yes = 1;
-              setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-              struct sockaddr_in addr = {0};
-              addr.sin_family = AF_INET;
-              addr.sin_port = htons(88);
-              addr.sin_addr.s_addr = INADDR_ANY;
-              if (bind(s, (struct sockaddr *)&addr, sizeof(addr)) < 0) return 1;
-              listen(s, 10);
-
-              while (1) {
-                  int c = accept(s, NULL, NULL);
-                  if (c < 0) continue;
-                  if (fork() == 0) {
-                      close(s);
-                      char req[8192];
-                      int r = read_full_http(c, req, sizeof(req));
-                      if (r > 0) {
-                          if (strncmp(req, "GET /clients", 12) == 0) {
-                              send_clients_json(c);
-                          } else if (strncmp(req, "POST /save", 10) == 0) {
-                              char *body = strstr(req, "\r\n\r\n");
-                              if (body) {
-                                  body += 4;
-                                  char id[64], base[64], num[16], ip[32], vlan[16];
-                                  char uplink[16], up_ssid[64], up_pass[64], up_ch[16], m2g[16], m5g[16];
-                                  get_kv(body, "id", id, sizeof(id));
-                                  get_kv(body, "base", base, sizeof(base));
-                                  get_kv(body, "num", num, sizeof(num));
-                                  get_kv(body, "ip", ip, sizeof(ip));
-                                  get_kv(body, "vlan", vlan, sizeof(vlan));
-                                  get_kv(body, "uplink", uplink, sizeof(uplink));
-                                  get_kv(body, "up_ssid", up_ssid, sizeof(up_ssid));
-                                  get_kv(body, "up_pass", up_pass, sizeof(up_pass));
-                                  get_kv(body, "up_ch", up_ch, sizeof(up_ch));
-                                  get_kv(body, "m2g", m2g, sizeof(m2g));
-                                  get_kv(body, "m5g", m5g, sizeof(m5g));
-
-                                  char cmd[2048];
-                                  snprintf(cmd, sizeof(cmd),
-                                      "nvram set kt_identity='%s' && nvram set kt_base_ssid='%s' && "
-                                      "nvram set kt_dev_num='%s' && nvram set lan_ipaddr='%s' && "
-                                      "nvram set kt_vlan_id='%s' && nvram set kt_uplink_mode='%s' && "
-                                      "nvram set kt_uplink_ssid='%s' && nvram set kt_uplink_pass='%s' && "
-                                      "nvram set kt_uplink_ch='%s' && nvram set kt_band_2g='%s' && "
-                                      "nvram set kt_band_5g='%s' && nvram commit && "
-                                      "(sleep 1 && /usr/sbin/k2_apply.sh) >/dev/null 2>&1 &",
-                                      id[0]?id:"KT-254", base[0]?base:"AL-TAMAYUZ-NET",
-                                      num, ip[0]?ip:"10.0.1.254", vlan[0]?vlan:"79",
-                                      uplink[0]?uplink:"wired", up_ssid, up_pass, up_ch[0]?up_ch:"36",
-                                      m2g[0]?m2g:"lan", m5g[0]?m5g:"lan");
-                                  (void)system(cmd);
-                              }
-                              send_html(c, "1");
-                          } else {
-                              send_html(c, NULL);
-                          }
-                      }
-                      close(c);
-                      exit(0);
-                  }
-                  close(c);
-              }
-              return 0;
+          int main(void){
+            signal(SIGCHLD,SIG_IGN); int s=socket(AF_INET,SOCK_STREAM,0),y=1; setsockopt(s,SOL_SOCKET,SO_REUSEADDR,&y,4);
+            struct sockaddr_in a={0}; a.sin_family=AF_INET; a.sin_port=htons(88);
+            if(bind(s,(struct sockaddr*)&a,sizeof(a))<0)return 1; listen(s,8);
+            while(1){int c=accept(s,0,0);if(c<0)continue;if(fork()==0){close(s);char r[4096];if(rdhttp(c,r,4096)>0){
+              if(!strncmp(r,"GET /clients",12))send_cli(c);
+              else if(!strncmp(r,"POST /save",10)){char *b=strstr(r,"\r\n\r\n");if(b){b+=4;char id[64],bs[64],nm[16],ip[32],vl[16],up[16],us[64],uw[64],uc[16],m2[16],m5[16],cm[1536];
+                kv(b,"id",id,64);kv(b,"base",bs,64);kv(b,"num",nm,16);kv(b,"ip",ip,32);kv(b,"vlan",vl,16);kv(b,"uplink",up,16);kv(b,"up_ssid",us,64);kv(b,"up_pass",uw,64);kv(b,"up_ch",uc,16);kv(b,"m2g",m2,16);kv(b,"m5g",m5,16);
+                snprintf(cm,1536,"nvram set kt_identity='%s'&&nvram set kt_base_ssid='%s'&&nvram set kt_dev_num='%s'&&nvram set lan_ipaddr='%s'&&nvram set kt_vlan_id='%s'&&nvram set kt_uplink_mode='%s'&&nvram set kt_uplink_ssid='%s'&&nvram set kt_uplink_pass='%s'&&nvram set kt_uplink_ch='%s'&&nvram set kt_band_2g='%s'&&nvram set kt_band_5g='%s'&&nvram commit&&(sleep 1&&/usr/sbin/k2_apply.sh)>/dev/null 2>&1 &",
+                  id[0]?id:"KT-254",bs[0]?bs:"AL-TAMAYUZ-NET",nm,ip[0]?ip:"10.0.1.254",vl[0]?vl:"79",up[0]?up:"wired",us,uw,uc[0]?uc:"36",m2[0]?m2:"lan",m5[0]?m5:"lan");
+                (void)system(cm);}send_pg(c,1);}else send_pg(c,0);}close(c);exit(0);}close(c);}
           }
           EOF
           "$CC" -Os -s quickweb.c -o quickweb
 
-      - name: Unpack Hiboy TRX and extract SquashFS
+      - name: Unpack, customize & repack TRX
         run: |
-          python3 - << 'PYEOF'
-          import struct, subprocess
+          python3 - << 'PY'
+          import subprocess
+          d=open("dl/hiboy.trx","rb").read(); o=d.find(b"hsqs",64)
+          open("hdr.bin","wb").write(d[:64]); open("kern.bin","wb").write(d[64:o]); open("sq.bin","wb").write(d[o:])
+          for l in subprocess.check_output(["unsquashfs","-s","sq.bin"]).decode().splitlines():
+            if "Block size" in l: open("bs.txt","w").write(l.split()[-1])
+          PY
+          sudo unsquashfs -d root sq.bin
+          sudo cp mndpd quickweb root/usr/sbin/ && sudo chmod +x root/usr/sbin/mndpd root/usr/sbin/quickweb
 
-          with open("dl/hiboy.trx", "rb") as f:
-              data = f.read()
-
-          magic = data[:4]
-          assert magic == b'\x27\x05\x19\x56', f"Unexpected magic: {magic.hex()}"
-          sq_offset = data.find(b'hsqs', 64)
-          assert sq_offset > 0, "SquashFS not found!"
-
-          with open("kernel.bin", "wb") as f:
-              f.write(data[64:sq_offset])
-          with open("rootfs.sqsh", "wb") as f:
-              f.write(data[sq_offset:])
-          with open("orig_header.bin", "wb") as f:
-              f.write(data[:64])
-
-          info = subprocess.check_output(["unsquashfs", "-s", "rootfs.sqsh"]).decode()
-          for line in info.splitlines():
-              if "Block size" in line:
-                  with open("bs.txt", "w") as bf:
-                      bf.write(line.split()[-1])
-          PYEOF
-          sudo unsquashfs -d squashfs-root rootfs.sqsh
-
-      - name: Customize firmware, scripts, and clean Argon UI
-        run: |
-          sudo cp mndpd squashfs-root/usr/sbin/mndpd
-          sudo cp quickweb squashfs-root/usr/sbin/quickweb
-          sudo chmod +x squashfs-root/usr/sbin/mndpd squashfs-root/usr/sbin/quickweb
-
-          # 1. Wi-Fi clients only (real MACs)
-          cat << 'EOF' | sudo tee squashfs-root/usr/sbin/k2_clients.sh > /dev/null
+          cat << 'EOF' | sudo tee root/usr/sbin/k2_clients.sh > /dev/null
           #!/bin/sh
-          echo -n "["
-          FIRST=1
-          parse_iface() {
-              IF=$1
-              BAND=$2
-              iwpriv "$IF" get_mac_table 2>/dev/null | awk -v band="$BAND" '
-              /[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}/ {
-                  for (i=1; i<=NF; i++) {
-                      if ($i ~ /^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$/) {
-                          mac=toupper($i);
-                          rssi=(NF>=i+3)?$(i+3):"-";
-                          print band "|" mac "|" rssi;
-                          break;
-                      }
-                  }
-              }'
-          }
-          for LINE in $(parse_iface ra0 "2.4G") $(parse_iface rai0 "5G"); do
-              BAND=$(echo "$LINE" | cut -d'|' -f1)
-              MAC=$(echo "$LINE" | cut -d'|' -f2)
-              RSSI=$(echo "$LINE" | cut -d'|' -f3)
-              [ "$FIRST" -eq 0 ] && echo -n ","
-              FIRST=0
-              echo -n "{\"band\":\"$BAND\",\"mac\":\"$MAC\",\"rssi\":\"$RSSI\"}"
-          done
-          echo "]"
+          echo -n "["; F=1
+          for P in "ra0:2.4G" "rai0:5G"; do
+            IF=${P%:*}; BD=${P#*:}
+            for L in $(iwpriv "$IF" get_mac_table 2>/dev/null | awk -v b="$BD" '/[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}/{for(i=1;i<=NF;i++)if($i~/^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$/){print b"|"toupper($i)"|"(NF>=i+3?$(i+3):"-");break}}'); do
+              [ "$F" -eq 0 ] && echo -n ","; F=0
+              echo -n "{\"band\":\"$(echo $L|cut -d'|' -f1)\",\"mac\":\"$(echo $L|cut -d'|' -f2)\",\"rssi\":\"$(echo $L|cut -d'|' -f3)\"}"
+            done
+          done; echo "]"
           EOF
-          sudo chmod +x squashfs-root/usr/sbin/k2_clients.sh
 
-          # 2. Real VLAN & Static IP sync (wired + wireless uplink)
-          cat << 'EOF' | sudo tee squashfs-root/usr/sbin/k2_vlan_sync.sh > /dev/null
+          cat << 'EOF' | sudo tee root/usr/sbin/k2_vlan_sync.sh > /dev/null
           #!/bin/sh
-          VLAN_ID=$(nvram get kt_vlan_id)
-          [ -z "$VLAN_ID" ] && VLAN_ID=79
-          M2G=$(nvram get kt_band_2g)
-          M5G=$(nvram get kt_band_5g)
-          [ -z "$M2G" ] && M2G="lan"
-          [ -z "$M5G" ] && M5G="lan"
-          UP=$(nvram get kt_uplink_mode)
-          [ -z "$UP" ] && UP="wired"
-          LAN_IP=$(nvram get lan_ipaddr)
-          [ -z "$LAN_IP" ] && LAN_IP="10.0.1.254"
-
+          V=$(nvram get kt_vlan_id); [ -z "$V" ] && V=79
+          M2=$(nvram get kt_band_2g); M5=$(nvram get kt_band_5g)
+          UP=$(nvram get kt_uplink_mode); IP=$(nvram get lan_ipaddr); [ -z "$IP" ] && IP="10.0.1.254"
           killall -9 udhcpc 2>/dev/null
-          ip addr flush dev eth2.2 2>/dev/null
-          ip addr flush dev br0 2>/dev/null
-          ip addr add "$LAN_IP/24" dev br0 2>/dev/null
-          ifconfig br0 "$LAN_IP" netmask 255.255.255.0 up 2>/dev/null
-
-          for IFACE in $(ls /sys/class/net/ 2>/dev/null | grep -E '^(eth2|apcli0|apclii0)\.'); do
-              VID=${IFACE#*.}
-              if [ "$VID" != "1" ] && [ "$VID" != "2" ] && [ "$VID" != "$VLAN_ID" ]; then
-                  brctl delif brvlan "$IFACE" 2>/dev/null
-                  ifconfig "$IFACE" down 2>/dev/null
-                  vconfig rem "$IFACE" 2>/dev/null
-              fi
+          ip addr flush dev eth2.2 2>/dev/null; ip addr flush dev br0 2>/dev/null
+          ip addr add "$IP/24" dev br0 2>/dev/null; ifconfig br0 "$IP" netmask 255.255.255.0 up 2>/dev/null
+          for I in $(ls /sys/class/net/ 2>/dev/null | grep -E '^(eth2|apcli0|apclii0)\.'); do
+            D=${I#*.}; [ "$D" != "1" ] && [ "$D" != "2" ] && [ "$D" != "$V" ] && brctl delif brvlan "$I" 2>/dev/null && ifconfig "$I" down 2>/dev/null && vconfig rem "$I" 2>/dev/null
           done
-
-          if [ "$M2G" = "vlan" ] || [ "$M5G" = "vlan" ]; then
-              switch vlan set 2 "$VLAN_ID" 11111011 0 0 ttttt-tt 2>/dev/null || switch vlan set "$VLAN_ID" 1111101 0 0 ttttt-t 2>/dev/null
-              brctl addbr brvlan 2>/dev/null
-              ifconfig brvlan up 2>/dev/null
-
-              vconfig add eth2 "$VLAN_ID" 2>/dev/null
-              ifconfig "eth2.$VLAN_ID" up 2>/dev/null
-              brctl addif brvlan "eth2.$VLAN_ID" 2>/dev/null
-
-              case "$UP" in
-                  w5g*)
-                      vconfig add apclii0 "$VLAN_ID" 2>/dev/null
-                      ifconfig "apclii0.$VLAN_ID" up 2>/dev/null
-                      brctl addif brvlan "apclii0.$VLAN_ID" 2>/dev/null
-                      ;;
-                  w2g*)
-                      vconfig add apcli0 "$VLAN_ID" 2>/dev/null
-                      ifconfig "apcli0.$VLAN_ID" up 2>/dev/null
-                      brctl addif brvlan "apcli0.$VLAN_ID" 2>/dev/null
-                      ;;
-              esac
+          if [ "$M2" = "vlan" ] || [ "$M5" = "vlan" ]; then
+            HEX=$(printf "0x%08x" $(( (2 << 16) | (V & 4095) )))
+            mtk_esw 63 0x0000401F "$HEX" 2>/dev/null
+            mtk_esw 62 0x0000401F 0 2>/dev/null
+            switch vlan set 2 "$V" 11111011 0 0 ttttt-tt 2>/dev/null
+            brctl addbr brvlan 2>/dev/null; ifconfig brvlan up 2>/dev/null
+            vconfig add eth2 "$V" 2>/dev/null; ifconfig "eth2.$V" up 2>/dev/null; brctl addif brvlan "eth2.$V" 2>/dev/null
+            case "$UP" in
+              w5g*) vconfig add apclii0 "$V" 2>/dev/null; ifconfig "apclii0.$V" up 2>/dev/null; brctl addif brvlan "apclii0.$V" 2>/dev/null ;;
+              w2g*) vconfig add apcli0 "$V" 2>/dev/null; ifconfig "apcli0.$V" up 2>/dev/null; brctl addif brvlan "apcli0.$V" 2>/dev/null ;;
+            esac
           fi
-
-          if [ "$M2G" = "off" ]; then
-              ifconfig ra0 down 2>/dev/null
-          elif [ "$M2G" = "vlan" ]; then
-              ifconfig ra0 up 2>/dev/null
-              brctl delif br0 ra0 2>/dev/null
-              brctl addif brvlan ra0 2>/dev/null
-          else
-              ifconfig ra0 up 2>/dev/null
-              brctl delif brvlan ra0 2>/dev/null
-              brctl addif br0 ra0 2>/dev/null
-          fi
-
-          if [ "$M5G" = "off" ]; then
-              ifconfig rai0 down 2>/dev/null
-          elif [ "$M5G" = "vlan" ]; then
-              ifconfig rai0 up 2>/dev/null
-              brctl delif br0 rai0 2>/dev/null
-              brctl addif brvlan rai0 2>/dev/null
-          else
-              ifconfig rai0 up 2>/dev/null
-              brctl delif brvlan rai0 2>/dev/null
-              brctl addif br0 rai0 2>/dev/null
-          fi
+          for B in "ra0:$M2" "rai0:$M5"; do
+            IF=${B%:*}; MD=${B#*:}
+            if [ "$MD" = "off" ]; then ifconfig "$IF" down 2>/dev/null
+            elif [ "$MD" = "vlan" ]; then ifconfig "$IF" up 2>/dev/null; brctl delif br0 "$IF" 2>/dev/null; brctl addif brvlan "$IF" 2>/dev/null
+            else ifconfig "$IF" up 2>/dev/null; brctl delif brvlan "$IF" 2>/dev/null; brctl addif br0 "$IF" 2>/dev/null; fi
+          done
           EOF
-          sudo chmod +x squashfs-root/usr/sbin/k2_vlan_sync.sh
 
-          # 3. Apply settings script
-          cat << 'EOF' | sudo tee squashfs-root/usr/sbin/k2_apply.sh > /dev/null
+          cat << 'EOF' | sudo tee root/usr/sbin/k2_apply.sh > /dev/null
           #!/bin/sh
-          ID=$(nvram get kt_identity)
-          BASE=$(nvram get kt_base_ssid)
-          NUM=$(nvram get kt_dev_num)
-          IP=$(nvram get lan_ipaddr)
-          UP=$(nvram get kt_uplink_mode)
-          UP_SSID=$(nvram get kt_uplink_ssid)
-          UP_PASS=$(nvram get kt_uplink_pass)
-          UP_CH=$(nvram get kt_uplink_ch)
-
-          [ -z "$ID" ] && ID="KT-254"
-          [ -z "$BASE" ] && BASE="AL-TAMAYUZ-NET"
-          [ -z "$IP" ] && IP="10.0.1.254"
-
-          if [ -n "$NUM" ]; then
-              S2="${BASE}-${NUM}-2G"
-              S5="${BASE}-${NUM}-5G"
-              case "$ID" in KT-*) ID="KT-${NUM}" ;; esac
-          else
-              S2="${BASE}-2G"
-              S5="${BASE}-5G"
-          fi
-
-          nvram set kt_identity="$ID"
-          nvram set computer_name="$ID"
-          nvram set rt_ssid="$S2"
-          nvram set wl_ssid="$S5"
-          nvram set lan_ipaddr="$IP"
-          nvram set lan_netmask="255.255.255.0"
-          nvram set lan_proto_x=0
-          nvram set sw_mode=3
-          nvram set wan_route_x="IP_Bridged"
-          nvram set wan_proto="static"
-          nvram set dhcp_enable_x=0
-          nvram set wan_nat_x=0
-          nvram set fw_enable_x=0
-
-          nvram set rt_mode_x=0
-          nvram set wl_mode_x=0
+          ID=$(nvram get kt_identity); BS=$(nvram get kt_base_ssid); NM=$(nvram get kt_dev_num)
+          IP=$(nvram get lan_ipaddr); UP=$(nvram get kt_uplink_mode); US=$(nvram get kt_uplink_ssid)
+          UW=$(nvram get kt_uplink_pass); UC=$(nvram get kt_uplink_ch)
+          [ -z "$ID" ] && ID="KT-254"; [ -z "$BS" ] && BS="AL-TAMAYUZ-NET"; [ -z "$IP" ] && IP="10.0.1.254"
+          if [ -n "$NM" ]; then S2="${BS}-${NM}-2G"; S5="${BS}-${NM}-5G"; case "$ID" in KT-*) ID="KT-${NM}" ;; esac
+          else S2="${BS}-2G"; S5="${BS}-5G"; fi
+          nvram set kt_identity="$ID"; nvram set computer_name="$ID"; nvram set rt_ssid="$S2"; nvram set wl_ssid="$S5"
+          nvram set lan_ipaddr="$IP"; nvram set lan_netmask="255.255.255.0"; nvram set lan_proto_x=0
+          nvram set sw_mode=3; nvram set wan_route_x="IP_Bridged"; nvram set wan_proto="static"
+          nvram set dhcp_enable_x=0; nvram set wan_nat_x=0; nvram set fw_enable_x=0
+          nvram set rt_mode_x=0; nvram set wl_mode_x=0
           if [ "$UP" = "w5g" ] || [ "$UP" = "w5g_wds" ]; then
-              [ "$UP" = "w5g_wds" ] && nvram set wl_mode_x=3 || nvram set wl_mode_x=4
-              nvram set wl_sta_ssid="$UP_SSID"
-              nvram set wl_channel="${UP_CH:-36}"
-              if [ -n "$UP_PASS" ]; then
-                  nvram set wl_sta_auth_mode="psk"
-                  nvram set wl_sta_wpa_mode=2
-                  nvram set wl_sta_crypto="aes"
-                  nvram set wl_sta_wpa_psk="$UP_PASS"
-              else
-                  nvram set wl_sta_auth_mode="open"
-              fi
+            [ "$UP" = "w5g_wds" ] && nvram set wl_mode_x=3 || nvram set wl_mode_x=4
+            nvram set wl_sta_ssid="$US"; nvram set wl_channel="${UC:-36}"
+            [ -n "$UW" ] && nvram set wl_sta_auth_mode="psk" && nvram set wl_sta_wpa_mode=2 && nvram set wl_sta_crypto="aes" && nvram set wl_sta_wpa_psk="$UW" || nvram set wl_sta_auth_mode="open"
           elif [ "$UP" = "w2g" ] || [ "$UP" = "w2g_wds" ]; then
-              [ "$UP" = "w2g_wds" ] && nvram set rt_mode_x=3 || nvram set rt_mode_x=4
-              nvram set rt_sta_ssid="$UP_SSID"
-              nvram set rt_channel="${UP_CH:-6}"
-              if [ -n "$UP_PASS" ]; then
-                  nvram set rt_sta_auth_mode="psk"
-                  nvram set rt_sta_wpa_mode=2
-                  nvram set rt_sta_crypto="aes"
-                  nvram set rt_sta_wpa_psk="$UP_PASS"
-              else
-                  nvram set rt_sta_auth_mode="open"
-              fi
+            [ "$UP" = "w2g_wds" ] && nvram set rt_mode_x=3 || nvram set rt_mode_x=4
+            nvram set rt_sta_ssid="$US"; nvram set rt_channel="${UC:-6}"
+            [ -n "$UW" ] && nvram set rt_sta_auth_mode="psk" && nvram set rt_sta_wpa_mode=2 && nvram set rt_sta_crypto="aes" && nvram set rt_sta_wpa_psk="$UW" || nvram set rt_sta_auth_mode="open"
           fi
-
-          cat << CONF > /etc/storage/k2_quick.conf
-          kt_identity=$ID
-          kt_base_ssid=$BASE
-          kt_dev_num=$NUM
-          lan_ipaddr=$IP
-          kt_vlan_id=$(nvram get kt_vlan_id)
-          kt_uplink_mode=$UP
-          kt_uplink_ssid=$UP_SSID
-          kt_uplink_pass=$UP_PASS
-          kt_uplink_ch=$UP_CH
-          kt_band_2g=$(nvram get kt_band_2g)
-          kt_band_5g=$(nvram get kt_band_5g)
-          CONF
-
-          nvram commit
-          mtd_storage.sh save 2>/dev/null
-
-          radio2_restart 2>/dev/null
-          radio5_restart 2>/dev/null
-
-          /usr/sbin/k2_vlan_sync.sh
-          (sleep 5 && /usr/sbin/k2_vlan_sync.sh) &
-          (sleep 12 && /usr/sbin/k2_vlan_sync.sh) &
-
-          killall -9 mndpd 2>/dev/null
-          /usr/sbin/mndpd br0 "$ID" "PSG1218" "$IP" &
+          nvram commit; mtd_storage.sh save 2>/dev/null
+          radio2_restart 2>/dev/null; radio5_restart 2>/dev/null
+          /usr/sbin/k2_vlan_sync.sh; (sleep 5 && /usr/sbin/k2_vlan_sync.sh) & (sleep 12 && /usr/sbin/k2_vlan_sync.sh) &
+          killall -9 mndpd 2>/dev/null; /usr/sbin/mndpd br0 "$ID" "PSG1218" "$IP" &
           EOF
-          sudo chmod +x squashfs-root/usr/sbin/k2_apply.sh
 
-          # 4. First-boot init script (wipes old config on custom_k2_init != 11)
-          cat << 'EOF' | sudo tee squashfs-root/usr/sbin/k2_custom_init.sh > /dev/null
+          cat << 'EOF' | sudo tee root/usr/sbin/k2_custom_init.sh > /dev/null
           #!/bin/sh
-          mtk_gpio -d 8 1 2>/dev/null
-          mtk_gpio -d 11 0 2>/dev/null
-          mtk_gpio -d 10 1 2>/dev/null
-
-          if [ "$(nvram get custom_k2_init)" != "11" ]; then
-              nvram set custom_k2_init=11
-              nvram set preferred_lang="EN"
-              nvram set sw_mode=3
-              nvram set wan_route_x="IP_Bridged"
-              nvram set lan_proto_x=0
-              nvram set wan_proto="static"
-              nvram set dhcp_enable_x=0
-              nvram set wan_nat_x=0
-              nvram set fw_enable_x=0
-              nvram set lan_ipaddr="10.0.1.254"
-              nvram set lan_netmask="255.255.255.0"
-              nvram set rt_ssid="AL-TAMAYUZ-NET-2G"
-              nvram set wl_ssid="AL-TAMAYUZ-NET-5G"
-              nvram set rt_auth_mode_x=0
-              nvram set wl_auth_mode_x=0
-              nvram set wl_channel=36
-              nvram set kt_identity="KT-254"
-              nvram set kt_base_ssid="AL-TAMAYUZ-NET"
-              nvram set kt_dev_num=""
-              nvram set kt_vlan_id="79"
-              nvram set kt_uplink_mode="wired"
-              nvram set kt_band_2g="lan"
-              nvram set kt_band_5g="lan"
-              nvram commit
-              mtd_storage.sh save 2>/dev/null
+          mtk_gpio -d 8 1 2>/dev/null; mtk_gpio -d 11 0 2>/dev/null; mtk_gpio -d 10 1 2>/dev/null
+          if [ "$(nvram get custom_k2_init)" != "12" ]; then
+            nvram set custom_k2_init=12; nvram set preferred_lang="EN"; nvram set sw_mode=3
+            nvram set wan_route_x="IP_Bridged"; nvram set lan_proto_x=0; nvram set wan_proto="static"
+            nvram set dhcp_enable_x=0; nvram set wan_nat_x=0; nvram set fw_enable_x=0
+            nvram set lan_ipaddr="10.0.1.254"; nvram set lan_netmask="255.255.255.0"
+            nvram set rt_ssid="AL-TAMAYUZ-NET-2G"; nvram set wl_ssid="AL-TAMAYUZ-NET-5G"
+            nvram set rt_auth_mode_x=0; nvram set wl_auth_mode_x=0; nvram set wl_channel=36
+            nvram set kt_identity="KT-254"; nvram set kt_base_ssid="AL-TAMAYUZ-NET"; nvram set kt_dev_num=""
+            nvram set kt_vlan_id="79"; nvram set kt_uplink_mode="wired"; nvram set kt_band_2g="lan"; nvram set kt_band_5g="lan"
+            nvram commit; mtd_storage.sh save 2>/dev/null
           fi
-
-          if [ -f /etc/storage/k2_quick.conf ] && [ -z "$(nvram get kt_vlan_id)" ]; then
-              while IFS='=' read -r k v; do
-                  [ -n "$k" ] && nvram set "$k=$v"
-              done < /etc/storage/k2_quick.conf
-              nvram commit
-          fi
-
-          /usr/sbin/k2_vlan_sync.sh
-          (sleep 6 && /usr/sbin/k2_vlan_sync.sh) &
-          (sleep 15 && /usr/sbin/k2_vlan_sync.sh) &
-
-          ID=$(nvram get kt_identity)
-          IP=$(nvram get lan_ipaddr)
-          killall -9 mndpd 2>/dev/null
-          /usr/sbin/mndpd br0 "${ID:-KT-254}" "PSG1218" "${IP:-10.0.1.254}" &
-
-          killall -9 quickweb 2>/dev/null
-          /usr/sbin/quickweb &
+          /usr/sbin/k2_vlan_sync.sh; (sleep 6 && /usr/sbin/k2_vlan_sync.sh) & (sleep 15 && /usr/sbin/k2_vlan_sync.sh) &
+          ID=$(nvram get kt_identity); IP=$(nvram get lan_ipaddr)
+          killall -9 mndpd 2>/dev/null; /usr/sbin/mndpd br0 "${ID:-KT-254}" "PSG1218" "${IP:-10.0.1.254}" &
+          killall -9 quickweb 2>/dev/null; /usr/sbin/quickweb &
           EOF
-          sudo chmod +x squashfs-root/usr/sbin/k2_custom_init.sh
+          sudo chmod +x root/usr/sbin/k2_*.sh
 
-          sudo python3 - << 'PYEOF'
-          p = "squashfs-root/sbin/mtd_storage.sh"
-          with open(p, "r") as f:
-              txt = f.read()
-          hook = 'case "$1" in\nload|fill)\n\t[ ! -f /tmp/.k2_init_ran ] && touch /tmp/.k2_init_ran && (/usr/sbin/k2_custom_init.sh &)\n\t;;\nesac\n'
-          if "/usr/sbin/k2_custom_init.sh" not in txt:
-              lines = txt.splitlines(True)
-              txt = lines[0] + hook + "".join(lines[1:])
-              with open(p, "w") as f:
-                  f.write(txt)
-          PYEOF
+          for f in root/www/*.dict; do [ -f "$f" ] && sudo cp dl/EN.dict "$f"; done
 
-          # 5. Replace all dictionaries with official English dict
-          for df in squashfs-root/www/*.dict; do
-              [ -f "$df" ] && sudo cp dl/EN.dict "$df"
-          done
-
-          # 6. Clean OpenWrt Argon-style CSS & safe leaf-only JS
-          cat << 'EOF' | sudo tee squashfs-root/www/kt_pro.css > /dev/null
-          body { background: #f3f1fa !important; color: #1e1b4b !important; }
-          #kt-topbar {
-              display:flex; align-items:center; justify-content:space-between;
-              background: linear-gradient(90deg, #3b1d7a 0%, #5b21b6 100%);
-              border: 2px solid #fff; border-radius: 12px;
-              padding: 10px 18px; margin: 10px auto 12px; max-width: 980px;
-              color: #fff; box-shadow: 0 4px 14px rgba(59,29,122,0.22);
-          }
-          #kt-topbar .kt-brand { display:flex; align-items:center; gap:10px; font-weight:800; font-size:16px; color:#fff; }
-          #kt-topbar .kt-badge { background:#fff; color:#4c1d95; border-radius:8px; padding:2px 10px; font-weight:900; }
-          #kt-topbar .kt-quick { background:#fff; color:#4c1d95; padding:6px 14px; border-radius:8px; font-weight:800; text-decoration:none; }
-          .menu_L1, .menu_L2, #mainMenu, #subMenu, .sidebar-nav {
-              background: #241646 !important;
-              border: 2px solid #fff !important;
-              border-radius: 12px !important;
-              padding: 8px !important;
-              box-shadow: 0 4px 12px rgba(36,22,70,0.18) !important;
-          }
-          #mainMenu a, #subMenu a, .menu_L1 a, .menu_L2 a {
-              background: rgba(124,58,237,0.28) !important;
-              background-image: none !important;
-              color: #ffffff !important;
-              border: 1px solid rgba(255,255,255,0.6) !important;
-              border-radius: 8px !important;
-              margin-bottom: 5px !important;
-              text-shadow: none !important;
-          }
-          #mainMenu a:hover, #subMenu a:hover, .menu_L1 a.active, .menu_L2 a.active {
-              background: #6d28d9 !important;
-              color: #ffffff !important;
-              border-color: #ffffff !important;
-          }
-          .box, .well, .content_bg, .table-bordered {
-              background: #ffffff !important;
-              border: 2px solid #e2dcf5 !important;
-              border-radius: 12px !important;
-              box-shadow: 0 2px 10px rgba(59,29,122,0.06) !important;
-          }
-          .btn-primary, .button_gen {
-              background: #5b21b6 !important;
-              background-image: none !important;
-              color: #fff !important;
-              border: 1.5px solid #4c1d95 !important;
-              border-radius: 8px !important;
-          }
-          .btn-primary:hover, .button_gen:hover { background: #4c1d95 !important; }
-          #kt-footer {
-              text-align:center; padding:10px; margin:12px auto; max-width:980px;
-              background:#fff; border:2px solid #e2dcf5; border-radius:10px;
-              color:#4c1d95; font-weight:700; font-size:13px;
-          }
+          cat << 'EOF' | sudo tee root/www/kt_pro.css > /dev/null
+          body{background:#f3f1fa!important;color:#1e1b4b!important}
+          #kt-topbar{display:flex;align-items:center;justify-content:space-between;background:linear-gradient(90deg,#3b1d7a,#5b21b6);border:2px solid #fff;border-radius:12px;padding:9px 16px;margin:8px auto 10px;max-width:980px;color:#fff}
+          #kt-topbar .b{background:#fff;color:#4c1d95;border-radius:7px;padding:2px 9px;font-weight:900;margin-right:8px}
+          #kt-topbar a{background:#fff;color:#4c1d95;padding:5px 13px;border-radius:8px;font-weight:800;text-decoration:none}
+          .menu_L1,.menu_L2,#mainMenu,#subMenu{background:#241646!important;border:2px solid #fff!important;border-radius:10px!important}
+          #mainMenu a,#subMenu a,.menu_L1 a,.menu_L2 a{background:rgba(124,58,237,.3)!important;background-image:none!important;color:#fff!important;border:1px solid rgba(255,255,255,.65)!important;border-radius:7px!important;text-shadow:none!important}
+          #mainMenu a:hover,#subMenu a:hover{background:#6d28d9!important}
+          .box,.well,.content_bg{background:#fff!important;border:2px solid #dcd3f7!important;border-radius:10px!important}
+          #kt-footer{text-align:center;padding:8px;margin:10px auto;max-width:980px;background:#fff;border:2px solid #dcd3f7;border-radius:9px;color:#4c1d95;font-weight:700}
           EOF
 
-          cat << 'EOF' | sudo tee squashfs-root/www/kt_pro.js > /dev/null
+          cat << 'EOF' | sudo tee root/www/kt_pro.js > /dev/null
           (function(){
-            var hideRe = /\b(Extensions|ShadowSocks|AdByBy|Web shell|Aliddns|frp|ngrok|koolproxy|VPN|USB|AiDisk|DDNS|Firewall|IPv6|WAN|DHCP|WOL)\b/i;
-            var hrefRe = /Advanced_Extensions|Advanced_VPN|Advanced_USB|Advanced_AiDisk|Advanced_Modem|Advanced_IPv6|Advanced_DDNS|Advanced_Firewall|Advanced_VirtualServer|Advanced_PortTrigger|Advanced_DMZ|Advanced_DHCP|Advanced_GWStaticRoute|Advanced_IPTV|Advanced_WOL|aidisk|Shadowsocks|mentohust/i;
-            function cleanOnce(){
-              var els = document.querySelectorAll('a, button');
-              for(var i=0;i<els.length;i++){
-                var el = els[i];
-                var t = (el.textContent||'').trim();
-                var h = (el.getAttribute('href')||'') + ' ' + (el.getAttribute('onclick')||'');
-                if(/[\u4e00-\u9fff]/.test(t) || hideRe.test(t) || hrefRe.test(h)){
-                  el.style.display='none';
-                  if(el.parentElement && el.parentElement.tagName==='LI' && el.parentElement.querySelectorAll('a').length<=1){
-                    el.parentElement.style.display='none';
-                  }
-                }
-              }
-              if(window.self === window.top){
-                var ftrs = document.querySelectorAll('.footer, #footer');
-                for(var j=0;j<ftrs.length;j++){ ftrs[j].style.display='none'; }
-                if(!document.getElementById('kt-footer')){
-                  var ft = document.createElement('div');
-                  ft.id = 'kt-footer';
-                  ft.textContent = 'تم التعديل بواسطة ابن اليمن أبو مازن';
-                  document.body.appendChild(ft);
-                }
+            var hRe=/Advanced_Extensions|Shadowsocks|mentohust/i, tRe=/[\u4e00-\u9fff]|Extensions|ShadowSocks|AdByBy|Web shell/i;
+            function run(){
+              document.querySelectorAll('a,button').forEach(function(e){
+                var t=(e.textContent||'').trim(), h=(e.getAttribute('href')||'')+(e.getAttribute('onclick')||'');
+                if(tRe.test(t)||hRe.test(h)){e.style.display='none'; if(e.parentElement&&e.parentElement.tagName==='LI'&&e.parentElement.querySelectorAll('a').length<=1)e.parentElement.style.display='none';}
+              });
+              if(window.self===window.top){
+                document.querySelectorAll('.footer,#footer').forEach(function(f){f.style.display='none';});
+                if(!document.getElementById('kt-footer')){var d=document.createElement('div');d.id='kt-footer';d.textContent='تم التعديل بواسطة ابن اليمن أبو مازن';document.body.appendChild(d);}
               }
             }
-            window.addEventListener('DOMContentLoaded', function(){
-              if(window.self === window.top && !document.getElementById('kt-topbar')){
-                var bar = document.createElement('div');
-                bar.id = 'kt-topbar';
-                bar.innerHTML = '<div class="kt-brand"><span class="kt-badge">KT</span><span>KT Wireless AP — MikroTik Bridge</span></div>' +
-                  '<a class="kt-quick" href="javascript:location.href=\'http://\'+location.hostname+\':88\'">⚡ البرمجة السريعة (KT)</a>';
-                document.body.insertBefore(bar, document.body.firstChild);
+            window.addEventListener('DOMContentLoaded',function(){
+              if(window.self===window.top&&!document.getElementById('kt-topbar')){
+                var b=document.createElement('div');b.id='kt-topbar';
+                b.innerHTML='<div><span class="b">KT</span><b>KT Wireless AP — MikroTik Bridge</b></div><a href="javascript:location.href=\'http://\'+location.hostname+\':88\'">⚡ البرمجة السريعة (KT)</a>';
+                document.body.insertBefore(b,document.body.firstChild);
               }
-              cleanOnce();
-              setTimeout(cleanOnce, 400);
+              run(); setTimeout(run,350);
             });
           })();
           EOF
 
-          sudo python3 - << 'PYEOF'
-          import glob
+          sudo python3 - << 'PY'
+          import glob, struct, zlib
+          p="root/sbin/mtd_storage.sh"; t=open(p).read()
+          hk='case "$1" in\nload|fill)\n\t[ ! -f /tmp/.k2_init_ran ] && touch /tmp/.k2_init_ran && (/usr/sbin/k2_custom_init.sh &)\n\t;;\nesac\n'
+          if "/usr/sbin/k2_custom_init.sh" not in t:
+            ls=t.splitlines(True); open(p,"w").write(ls[0]+hk+"".join(ls[1:]))
+          inj='<link rel="stylesheet" href="/kt_pro.css"><script src="/kt_pro.js"></script></head>'
+          for f in glob.glob("root/www/**/*.asp",recursive=True)+glob.glob("root/www/**/*.htm*",recursive=True):
+            try:
+              c=open(f,encoding="utf-8",errors="ignore").read()
+              if "</head>" in c and "/kt_pro.js" not in c: open(f,"w",encoding="utf-8").write(c.replace("</head>",inj,1))
+            except: pass
+          PY
 
-          inject = '<link rel="stylesheet" href="/kt_pro.css"><script src="/kt_pro.js"></script></head>'
-          for p in glob.glob("squashfs-root/www/**/*.asp", recursive=True) + glob.glob("squashfs-root/www/**/*.htm*", recursive=True):
-              try:
-                  with open(p, "r", encoding="utf-8", errors="ignore") as f:
-                      c = f.read()
-                  if "</head>" in c and "/kt_pro.js" not in c:
-                      c = c.replace("</head>", inject, 1)
-                      with open(p, "w", encoding="utf-8") as f:
-                          f.write(c)
-              except Exception:
-                  pass
-          PYEOF
-
-      - name: Repack SquashFS and build TRX image
-        run: |
-          BS=$(cat bs.txt)
-          sudo mksquashfs squashfs-root rootfs_new.sqsh -comp xz -b "$BS" -noappend
-          python3 - << 'PYEOF'
+          sudo mksquashfs root sq_new.bin -comp xz -b "$(cat bs.txt)" -noappend
+          python3 - << 'PY'
           import struct, zlib
+          h=bytearray(open("hdr.bin","rb").read()); b=open("kern.bin","rb").read()+open("sq_new.bin","rb").read()
+          assert 64+len(b)<=8060928, f"Too large: {64+len(b)}"
+          struct.pack_into(">I",h,12,len(b)); struct.pack_into(">I",h,24,zlib.crc32(b)&0xFFFFFFFF)
+          struct.pack_into(">I",h,4,0); struct.pack_into(">I",h,4,zlib.crc32(h)&0xFFFFFFFF)
+          open("KT-K2-Pro-AbuMazen.trx","wb").write(h+b)
+          print("Done size:", 64+len(b))
+          PY
 
-          with open("orig_header.bin", "rb") as f:
-              hdr = bytearray(f.read())
-          with open("kernel.bin", "rb") as f:
-              kern = f.read()
-          with open("rootfs_new.sqsh", "rb") as f:
-              sq = f.read()
-
-          body = kern + sq
-          total_size = 64 + len(body)
-          print(f"Final TRX size: {total_size} bytes (max 8060928)")
-          assert total_size <= 8060928, f"Image too large: {total_size}"
-
-          dcrc = zlib.crc32(body) & 0xFFFFFFFF
-          struct.pack_into(">I", hdr, 12, len(body))
-          struct.pack_into(">I", hdr, 24, dcrc)
-          struct.pack_into(">I", hdr, 4, 0)
-          hcrc = zlib.crc32(hdr) & 0xFFFFFFFF
-          struct.pack_into(">I", hdr, 4, hcrc)
-
-          with open("KT-K2-Pro-AbuMazen.trx", "wb") as f:
-              f.write(hdr)
-              f.write(body)
-          PYEOF
-
-      - name: Upload firmware artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: KT-K2-Pro-AbuMazen
           path: KT-K2-Pro-AbuMazen.trx
