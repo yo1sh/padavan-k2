@@ -1,4 +1,4 @@
-name: Build KT Pro Padavan (Abu Mazen Clean Edition)
+name: Build KT Pro Padavan (OpenWrt Argon Purple + Real VLAN)
 
 on:
   workflow_dispatch:
@@ -42,7 +42,7 @@ jobs:
           unsquashfs -s orig_rootfs.sqsh | tee sqsh_info.txt
           sudo unsquashfs -d squashfs-root orig_rootfs.sqsh
 
-      - name: Build KT Pro Clean Edition
+      - name: Build KT Pro Clean Edition (OpenWrt Argon Style + Real NVRAM VLAN)
         run: |
           set -e
 
@@ -135,11 +135,10 @@ jobs:
           sudo cp quickweb squashfs-root/usr/sbin/quickweb
           sudo chmod 755 squashfs-root/usr/sbin/quickweb
 
-          echo "=== 2) Strip Bloat, Remove Chinese, Replace Padavan Logo with KT, Redesign UI ==="
+          echo "=== 2) Strip Bloat, Remove Chinese, KT Logo & Clean OpenWrt-Style Purple Theme ==="
           sudo python3 - << 'EOF'
           import gzip, os, re, urllib.request
 
-          # 2a. Physically delete Hiboy Chinese extension pages & unused bloat to save flash space
           removed = 0
           bloat_prefixes = (
               "Advanced_Extensions_",
@@ -164,9 +163,8 @@ jobs:
                   if fn.startswith(bloat_prefixes):
                       os.remove(os.path.join(root, fn))
                       removed += 1
-          print(f"Removed {removed} unnecessary Hiboy/Padavan web pages.")
+          print(f"Removed {removed} unnecessary web pages.")
 
-          # 2b. Force 100% official English dict everywhere
           hdr = urllib.request.urlopen("https://raw.githubusercontent.com/hanwckf/rt-n56u/master/trunk/user/www/dict/EN.header").read()
           ftr = urllib.request.urlopen("https://raw.githubusercontent.com/hanwckf/rt-n56u/master/trunk/user/www/dict/EN.footer").read()
           en_raw = (hdr + b"\n" + ftr).replace(b"ZVMODELVZ", b"KT-K2")
@@ -194,7 +192,6 @@ jobs:
                       else:
                           os.remove(p)
 
-          # 2c. Translate known Chinese strings & strip any remaining Chinese characters in UI JS/ASP
           cn_map = {
               "扩展功能": "Extensions",
               "无线2.4GHz": "Wireless 2.4GHz",
@@ -216,28 +213,61 @@ jobs:
               "状态": "Status",
               "高级设置": "Advanced Settings",
               "客户端状态": "Connected Clients",
-              "操作模式": "Operation Mode",
-              "无线桥接": "Wireless Bridge",
           }
           cn_regex = re.compile(r"[\u4e00-\u9fff]+")
 
+          # Clean OpenWrt Argon-style Purple CSS (fixes white button / invisible text bug!)
           purple_css = """
-          /* === KT Pro Calm Purple OpenWrt-Style Redesign (Abu Mazen) === */
-          body { background: #f3f0fa !important; color: #1a1230 !important; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important; font-size: 13px !important; line-height: 1.5 !important; }
-          .wrapper, .container-fluid { background: transparent !important; max-width: 1200px !important; margin: 0 auto !important; }
-          .navbar-inner, .header, #TopBanner { background: linear-gradient(135deg, #241744 0%, #3f2873 100%) !important; border: none !important; color: #ffffff !important; box-shadow: 0 3px 12px rgba(36,23,68,0.18) !important; }
+          /* === KT OpenWrt Argon-Style Purple Theme (Abu Mazen) === */
+          body { background: #f3f0fa !important; color: #1a1230 !important; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important; font-size: 13px !important; }
+          .wrapper, .container-fluid { background: transparent !important; max-width: 1220px !important; margin: 0 auto !important; }
+          .navbar-inner, .header, #TopBanner { background: linear-gradient(135deg, #241744 0%, #3f2873 100%) !important; border: none !important; color: #ffffff !important; }
           .navbar-inner a, #TopBanner a, .navbar-inner span, .brand { color: #ffffff !important; text-shadow: none !important; }
-          /* Hide old Padavan logo image */
           .brand img, #logo, img[src*="logo"], img[src*="padavan"] { display: none !important; }
-          #mainMenu, .well.sidebar-nav, .nav-list, .sidebar { background: #241744 !important; border: none !important; border-radius: 14px !important; padding: 12px 10px !important; box-shadow: 0 4px 16px rgba(36,23,68,0.14) !important; }
-          #mainMenu a, .nav-list > li > a { color: #e2daf7 !important; border-radius: 9px !important; text-shadow: none !important; padding: 10px 14px !important; margin: 4px 0 !important; font-weight: 600 !important; display: block !important; }
-          #mainMenu a:hover, .nav-list > li > a:hover, .nav-list > .active > a, .nav-list > .active > a:hover { background: #6c47ff !important; color: #ffffff !important; }
-          .box, .well, .tab-content { background: #ffffff !important; color: #1a1230 !important; border: 1px solid #e1d9f5 !important; border-radius: 14px !important; box-shadow: 0 4px 14px rgba(36,23,68,0.06) !important; padding: 14px !important; margin-bottom: 14px !important; }
-          table.table { width: 100% !important; border-collapse: separate !important; border-spacing: 0 !important; border: 1px solid #e1d9f5 !important; border-radius: 12px !important; overflow: hidden !important; background: #ffffff !important; }
-          .box-header, .table th, th { background: #ece6fa !important; color: #241744 !important; border-color: #dcd3f5 !important; font-weight: 700 !important; padding: 10px 12px !important; }
-          .table td, td { color: #1a1230 !important; border-color: #efeaf9 !important; background: #ffffff !important; padding: 9px 12px !important; vertical-align: middle !important; }
+
+          /* OpenWrt-style clean dark purple sidebar with crisp white text */
+          #mainMenu, #subMenu, .well.sidebar-nav, .sidebar, .menu_table, .nav-list {
+            background: #241744 !important;
+            background-image: none !important;
+            border: none !important;
+            border-radius: 14px !important;
+            padding: 8px !important;
+            box-shadow: 0 4px 16px rgba(36,23,68,0.16) !important;
+          }
+          #mainMenu li, #mainMenu div, #mainMenu td, #subMenu li, #subMenu div, #subMenu td {
+            background: transparent !important;
+            background-image: none !important;
+            border: none !important;
+            box-shadow: none !important;
+          }
+          #mainMenu a, #subMenu a, .nav-list > li > a, a.menu_item {
+            background: transparent !important;
+            background-image: none !important;
+            color: #f3effc !important;
+            border: none !important;
+            border-radius: 9px !important;
+            box-shadow: none !important;
+            text-shadow: none !important;
+            padding: 10px 14px !important;
+            margin: 3px 0 !important;
+            font-weight: 600 !important;
+            font-size: 13px !important;
+            display: block !important;
+            text-decoration: none !important;
+          }
+          #mainMenu a:hover, #subMenu a:hover, .nav-list > li > a:hover,
+          #mainMenu .active > a, .nav-list > .active > a, #mainMenu a.selected {
+            background: #6c47ff !important;
+            color: #ffffff !important;
+          }
+
+          /* Crisp white content cards & readable dark tables */
+          .box, .well, .tab-content { background: #ffffff !important; color: #1a1230 !important; border: 1px solid #e1d9f5 !important; border-radius: 14px !important; box-shadow: 0 4px 14px rgba(36,23,68,0.06) !important; padding: 14px !important; }
+          table.table { width: 100% !important; border: 1px solid #e1d9f5 !important; border-radius: 10px !important; background: #ffffff !important; }
+          .box-header, .table th, th { background: #ece6fa !important; color: #241744 !important; border-color: #dcd3f5 !important; font-weight: 700 !important; padding: 9px 12px !important; }
+          .table td, td { color: #1a1230 !important; border-color: #efeaf9 !important; background: #ffffff !important; padding: 9px 12px !important; }
           .table-striped tbody tr:nth-child(odd) td { background: #faf8fe !important; }
-          .btn, button, input[type="button"], input[type="submit"] { border-radius: 9px !important; text-shadow: none !important; font-weight: 700 !important; padding: 7px 14px !important; }
+          .btn, button, input[type="button"], input[type="submit"] { border-radius: 9px !important; text-shadow: none !important; font-weight: 700 !important; }
           .btn-primary, input[type="button"].btn-primary, button.btn-primary { background: #6c47ff !important; border: 1px solid #5935eb !important; color: #ffffff !important; }
           .btn-primary:hover { background: #5632e6 !important; color: #ffffff !important; }
           input[type="text"], input[type="password"], select, textarea { background: #ffffff !important; color: #1a1230 !important; border: 1px solid #c7bae8 !important; border-radius: 9px !important; padding: 6px 10px !important; }
@@ -249,28 +279,27 @@ jobs:
           #kt-footer { text-align: center; padding: 14px; color: #3c2670; font-weight: 700; font-size: 13px; border: 1px solid #e1d9f5; margin-top: 18px; background: #ffffff; border-radius: 12px; }
           """
 
+          # Strict whitelist JS: removes Extensions, ShadowSocks, Customization, Network Traffic, System Info, etc.
           bar_js = """
           ;(function(){
             var ktSvg = '<svg width="36" height="36" viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#9b7fff"/><stop offset="100%" stop-color="#4c28d6"/></linearGradient></defs><rect width="40" height="40" rx="11" fill="url(#g)"/><text x="20" y="27" text-anchor="middle" fill="#ffffff" font-family="Segoe UI,Arial,sans-serif" font-weight="900" font-size="19" letter-spacing="1">KT</text></svg>';
             var ktFav = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'><rect width='40' height='40' rx='10' fill='%236c47ff'/><text x='20' y='27' text-anchor='middle' fill='white' font-family='Arial' font-weight='bold' font-size='19'>KT</text></svg>";
-            function isAllowed(href, txt){
-              if(!href) return true;
-              var h = href.toLowerCase();
-              var blocked = ['extensions','usb','vpn','ipv6','wan','ddns','firewall','qos','aidisk','samba','printer','parental','iptv','porttrigger','virtualserver','exposed','urlfilter','macfilter'];
-              for(var i=0;i<blocked.length;i++){ if(h.indexOf(blocked[i]) >= 0) return false; }
-              if(txt && /[\\u4e00-\\u9fff]/.test(txt)) return false;
-              return true;
+            var allowTxt = ['network map','advanced settings','wireless 2.4ghz','wireless 5ghz','lan','administration','system log'];
+            function isWhitelisted(txt){
+              var t = (txt || '').toLowerCase().replace(/[^a-z0-9. ]/g,'').trim();
+              for(var i=0; i<allowTxt.length; i++){
+                if(t === allowTxt[i] || t.indexOf(allowTxt[i]) === 0) return true;
+              }
+              return false;
             }
             function setupKT(){
-              // Replace favicon with KT icon
               var fav = document.querySelector("link[rel*='icon']");
               if(!fav){ fav = document.createElement('link'); fav.rel='icon'; document.head.appendChild(fav); }
               fav.href = ktFav;
               document.title = 'KT Wireless AP';
 
-              // Replace old Padavan brand text
               var brands = document.querySelectorAll('.brand, .logo');
-              for(var b=0; b<brands.length; b++){ brands[b].innerHTML = ktSvg + ' <span style="margin-left:6px;font-weight:800">KT</span>'; }
+              for(var b=0; b<brands.length; b++){ brands[b].innerHTML = ktSvg + ' <span style="margin-left:6px;font-weight:800;color:#fff">KT</span>'; }
 
               if(!document.getElementById('kt-topbar') && document.body){
                 var bar = document.createElement('div');
@@ -278,16 +307,24 @@ jobs:
                 bar.innerHTML = '<div id="kt-brand">' + ktSvg + '<span>KT Wireless AP — MikroTik Bridge</span></div><a id="kt-quick-btn" href="http://' + location.hostname + ':88" dir="rtl">⚡ البرمجة السريعة (KT)</a>';
                 document.body.insertBefore(bar, document.body.firstChild);
               }
-              var links = document.querySelectorAll('#mainMenu a, .nav-list a, #tabMenu a');
-              for(var i=0; i<links.length; i++){
-                var a = links[i];
-                var href = a.getAttribute('href') || '';
-                var txt = (a.textContent || '').trim();
-                if(!isAllowed(href, txt)){
-                  var li = a.closest('li') || a.parentNode;
-                  if(li) li.style.display = 'none';
+
+              // Strictly prune sidebar to OpenWrt-like essential items only
+              var containers = document.querySelectorAll('#mainMenu, #subMenu, .sidebar-nav');
+              for(var c=0; c<containers.length; c++){
+                var items = containers[c].querySelectorAll('li, a');
+                for(var i=0; i<items.length; i++){
+                  var el = items[i];
+                  if(el.tagName === 'A'){
+                    var txt = (el.textContent || '').trim();
+                    if(!isWhitelisted(txt)){
+                      el.style.display = 'none';
+                      var parentLi = el.closest('li');
+                      if(parentLi && parentLi.querySelectorAll('a').length <= 1) parentLi.style.display = 'none';
+                    }
+                  }
                 }
               }
+
               var f = document.getElementById('footer') || document.querySelector('.footer');
               if(f){
                 f.innerHTML = '<div id="kt-footer" dir="rtl">تم التعديل بواسطة ابن اليمن أبو مازن</div>';
@@ -300,7 +337,8 @@ jobs:
             }
             if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', setupKT);
             else setupKT();
-            setTimeout(setupKT, 400);
+            setTimeout(setupKT, 300);
+            setTimeout(setupKT, 900);
           })();
           """
 
@@ -336,51 +374,52 @@ jobs:
                           pass
           EOF
 
-          echo "=== 3) Real Hardware & Kernel VLAN Manager (/usr/sbin/k2_apply_vlan.sh) ==="
+          echo "=== 3) Real NVRAM + MT7620A Hardware Switch VLAN Manager (/usr/sbin/k2_apply_vlan.sh) ==="
           cat << 'VLANEOF' > k2_apply_vlan.sh
           #!/bin/sh
           export PATH=/sbin:/usr/sbin:/bin:/usr/bin
-          CONF="/etc/storage/k2_quick.conf"
-          UPLINK_MODE="wired"
-          VLAN_2G="0"
-          VLAN_5G="0"
-          VLAN_ID="79"
-          [ -f "$CONF" ] && . "$CONF"
 
-          # Clean previous VLAN bridge & sub-interfaces
+          UPLINK_MODE=$(nvram get kt_uplink)
+          VLAN_2G=$(nvram get kt_vlan_2g)
+          VLAN_5G=$(nvram get kt_vlan_5g)
+          VLAN_ID=$(nvram get kt_vlan_id)
+          [ -z "$UPLINK_MODE" ] && UPLINK_MODE="wired"
+          [ -z "$VLAN_2G" ] && VLAN_2G="0"
+          [ -z "$VLAN_5G" ] && VLAN_5G="0"
+
+          # Clean any old VLAN bridge
           if ip link show brvlan >/dev/null 2>&1; then
             ifconfig brvlan down 2>/dev/null
             brctl delbr brvlan 2>/dev/null
           fi
 
-          # Ensure ra0 and rai0 start on br0 (LAN bridge)
+          # Ensure ra0 and rai0 start cleanly in br0
           brctl addif br0 ra0 2>/dev/null
           brctl addif br0 rai0 2>/dev/null
 
-          # If neither 2.4G nor 5G uses VLAN, stay pure LAN bridge
+          # If both 2.4G and 5G are set to Direct LAN (no VLAN), stop here
           if [ "$VLAN_2G" != "1" ] && [ "$VLAN_5G" != "1" ]; then
             exit 0
           fi
           [ -z "$VLAN_ID" ] && exit 0
 
-          # Select real uplink trunk interface
+          # Select real trunk interface and configure MT7620A hardware switch for tagged VLAN
           if [ "$UPLINK_MODE" = "w5g" ]; then
             TRUNK_IF="apclii0"
           elif [ "$UPLINK_MODE" = "w2g" ]; then
             TRUNK_IF="apcli0"
           else
             TRUNK_IF="eth2"
-            # Program MT7620A hardware switch to pass tagged VLAN_ID on all 5 ports + CPU port 6
-            switch vlan set 15 "$VLAN_ID" 11111011 0 0 2>/dev/null
+            # MT7620A Phicomm K2 hardware switch: pass tagged VLAN_ID across all 5 ports + CPU
+            switch vlan set 2 "$VLAN_ID" 11111011 0 0 ttttt-tt 2>/dev/null
+            switch vlan set "$VLAN_ID" 1111101 0 0 ttttt-t 2>/dev/null
           fi
 
-          # Create real kernel 802.1Q VLAN interface
           if ip link show "$TRUNK_IF" >/dev/null 2>&1; then
             vconfig add "$TRUNK_IF" "$VLAN_ID" 2>/dev/null
             ifconfig "${TRUNK_IF}.${VLAN_ID}" up 2>/dev/null
           fi
 
-          # Build dedicated VLAN bridge brvlan and attach selected Wi-Fi band(s)
           brctl addbr brvlan 2>/dev/null
           ifconfig brvlan up 2>/dev/null
           brctl addif brvlan "${TRUNK_IF}.${VLAN_ID}" 2>/dev/null
@@ -406,22 +445,28 @@ jobs:
           IP=$(nvram get lan_ipaddr)
           [ -z "$IP" ] && IP="10.0.1.254"
 
-          BASE_SSID="AL-TAMAYUZ-NET"
-          DEV_NUM=""
-          UPLINK_MODE="wired"
-          UP_SSID=""
-          UP_PASS=""
-          UP_CH="36"
-          EN_2G="1"
-          EN_5G="1"
-          VLAN_2G="0"
-          VLAN_5G="0"
-          VLAN_ID="79"
-          [ -f /etc/storage/k2_quick.conf ] && . /etc/storage/k2_quick.conf
+          BASE_SSID=$(nvram get kt_ssid)
+          [ -z "$BASE_SSID" ] && BASE_SSID="AL-TAMAYUZ-NET"
+          DEV_NUM=$(nvram get kt_num)
+          UPLINK_MODE=$(nvram get kt_uplink)
+          [ -z "$UPLINK_MODE" ] && UPLINK_MODE="wired"
+          UP_SSID=$(nvram get kt_up_ssid)
+          UP_PASS=$(nvram get kt_up_pass)
+          UP_CH=$(nvram get kt_up_ch)
+          [ -z "$UP_CH" ] && UP_CH="36"
+          EN_2G=$(nvram get rt_radio_x)
+          [ -z "$EN_2G" ] && EN_2G="1"
+          EN_5G=$(nvram get wl_radio_x)
+          [ -z "$EN_5G" ] && EN_5G="1"
+          VLAN_2G=$(nvram get kt_vlan_2g)
+          [ -z "$VLAN_2G" ] && VLAN_2G="0"
+          VLAN_5G=$(nvram get kt_vlan_5g)
+          [ -z "$VLAN_5G" ] && VLAN_5G="0"
+          VLAN_ID=$(nvram get kt_vlan_id)
+          [ -z "$VLAN_ID" ] && VLAN_ID="79"
 
           sel() { [ "$1" = "$2" ] && echo "selected"; }
 
-          # Live real kernel VLAN status verification
           VLAN_STATUS="بدون فيلان (جسر LAN مباشر)"
           VLAN_BADGE="badge"
           if ip link show brvlan >/dev/null 2>&1; then
@@ -430,7 +475,6 @@ jobs:
             VLAN_BADGE="badge ok"
           fi
 
-          # Collect connected devices
           CLIENTS_HTML=""
           COUNT=0
           if [ -f /proc/net/arp ]; then
@@ -517,7 +561,6 @@ jobs:
 
             <form method="GET" action="/apply">
               <div class="grid">
-                <!-- القسم 1: الهوية والشبكة -->
                 <div class="card">
                   <div class="card-h">1. الهوية والشبكة الثابتة</div>
                   <div class="card-b">
@@ -546,7 +589,6 @@ jobs:
                   </div>
                 </div>
 
-                <!-- القسم 2: طريقة الاستقبال من المايكروتك -->
                 <div class="card">
                   <div class="card-h">2. الاستقبال من المايكروتك (سلكي / لاسلكي WDS)</div>
                   <div class="card-b">
@@ -578,14 +620,13 @@ jobs:
                 </div>
               </div>
 
-              <!-- القسم 3: إعدادات الواي فاي والفيلان الحقيقي لكل تردد -->
               <div class="card" style="margin-top:16px">
                 <div class="card-h">3. إعدادات بث الواي فاي وتوجيه الفيلان الحقيقي (2.4GHz و 5GHz)</div>
                 <div class="card-b">
                   <div class="g" style="max-width:260px">
-                    <label>رقم الفيلان الحقيقي (VLAN ID)</label>
+                    <label>رقم الفيلان الجديد (VLAN ID)</label>
                     <input name="vlan_id" type="number" min="1" max="4094" value="$VLAN_ID">
-                    <div class="hint">يُطبّق فعلياً على السويتش والنواة (brvlan)</div>
+                    <div class="hint">يُحفظ في NVRAM ويُطبّق فعلياً على السويتش والنواة</div>
                   </div>
                   <div class="grid">
                     <div class="band">
@@ -629,7 +670,6 @@ jobs:
               </div>
             </form>
 
-            <!-- القسم 4: الأجهزة المتصلة -->
             <div class="card">
               <div class="card-h">4. الأجهزة المتصلة بالمودم حالياً ($COUNT)</div>
               <div class="card-b" style="padding:0">
@@ -696,7 +736,17 @@ jobs:
             [ -z "$NAME" ] && NAME="KT-254"
           fi
 
-          # True Padavan AP Bridge (IP_Bridged) + Static IP (lan_proto_x=0) + NO DHCP + NO NAT
+          # Save EVERYTHING directly into NVRAM so changes ALWAYS persist 100%
+          nvram set kt_ssid="$BASE_SSID"
+          nvram set kt_num="$DEV_NUM"
+          nvram set kt_uplink="$UPLINK_MODE"
+          nvram set kt_up_ssid="$UP_SSID"
+          nvram set kt_up_pass="$UP_PASS"
+          nvram set kt_up_ch="$UP_CH"
+          nvram set kt_vlan_2g="$VLAN_2G"
+          nvram set kt_vlan_5g="$VLAN_5G"
+          nvram set kt_vlan_id="$VLAN_ID"
+
           nvram set computer_name="$NAME"
           nvram set sw_mode=3
           nvram set wan_route_x="IP_Bridged"
@@ -714,7 +764,6 @@ jobs:
           nvram set rt_radio_x="$EN_2G"
           nvram set wl_radio_x="$EN_5G"
 
-          # Configure Wired vs Wireless 5G / 2.4G Uplink (AP-Client / WDS Bridge)
           if [ "$UPLINK_MODE" = "w5g" ] && [ -n "$UP_SSID" ]; then
             nvram set rt_mode_x=0
             nvram set wl_mode_x=4
@@ -753,22 +802,6 @@ jobs:
 
           nvram commit
 
-          cat << CFILE > /etc/storage/k2_quick.conf
-          BASE_SSID="$BASE_SSID"
-          DEV_NUM="$DEV_NUM"
-          UPLINK_MODE="$UPLINK_MODE"
-          UP_SSID="$UP_SSID"
-          UP_PASS="$UP_PASS"
-          UP_CH="$UP_CH"
-          EN_2G="$EN_2G"
-          EN_5G="$EN_5G"
-          VLAN_2G="$VLAN_2G"
-          VLAN_5G="$VLAN_5G"
-          VLAN_ID="$VLAN_ID"
-          CFILE
-
-          mtd_storage.sh save 2>/dev/null
-
           cat << HTML
           <!DOCTYPE html>
           <html lang="ar" dir="rtl">
@@ -777,9 +810,9 @@ jobs:
           <style>body{font-family:Tahoma,sans-serif;background:#f3f0fa;text-align:center;padding:40px 16px;color:#1a1230}.box{max-width:460px;margin:0 auto;background:#fff;padding:28px;border-radius:16px;border:1px solid #e1d9f5;box-shadow:0 8px 24px rgba(36,23,68,.08)}h2{color:#5834e8}a{display:inline-block;margin:8px;padding:10px 18px;background:#6c47ff;color:#fff;text-decoration:none;border-radius:10px;font-weight:700}</style>
           </head>
           <body><div class="box">
-            <h2>✅ تم حفظ وتثبيت الإعدادات بنجاح</h2>
+            <h2>✅ تم حفظ وتثبيت الفيلان والإعدادات بنجاح</h2>
             <p>جاري إعادة تشغيل المودم الآن... انتظر 40 ثانية ثم افتح العنوان:</p>
-            <p><b>IP الثابت:</b> $IP<br><b>الواي فاي:</b> ${FULL_BASE}-2G / ${FULL_BASE}-5G<br><b>VLAN ID:</b> $VLAN_ID (2.4G=$VLAN_2G | 5G=$VLAN_5G)</p>
+            <p><b>IP الثابت:</b> $IP<br><b>الواي فاي:</b> ${FULL_BASE}-2G / ${FULL_BASE}-5G<br><b>الفيلان الجديد (VLAN ID):</b> $VLAN_ID (2.4G=$VLAN_2G | 5G=$VLAN_5G)</p>
             <a href="http://$IP:88">⚡ البرمجة السريعة (KT)</a>
             <a href="http://$IP">الإعدادات المتقدمة</a>
             <p style="margin-top:18px;font-size:13px;color:#352363"><b>تم التعديل بواسطة ابن اليمن أبو مازن</b></p>
@@ -797,8 +830,7 @@ jobs:
           export PATH=/sbin:/usr/sbin:/bin:/usr/bin
           sleep 25
 
-          if [ "$(nvram get custom_k2_init)" != "8" ]; then
-            # Wipe previous storage config cleanly on fresh flash
+          if [ "$(nvram get custom_k2_init)" != "9" ]; then
             mtd_storage.sh reset 2>/dev/null
             rm -f /etc/storage/k2_quick.conf
 
@@ -828,23 +860,19 @@ jobs:
             nvram set wl_channel=36
             nvram set front_led_wan=3
             nvram set computer_name=KT-254
-            nvram set custom_k2_init=8
+
+            nvram set kt_ssid="AL-TAMAYUZ-NET"
+            nvram set kt_num=""
+            nvram set kt_uplink="wired"
+            nvram set kt_up_ssid=""
+            nvram set kt_up_pass=""
+            nvram set kt_up_ch="36"
+            nvram set kt_vlan_2g="0"
+            nvram set kt_vlan_5g="0"
+            nvram set kt_vlan_id="79"
+
+            nvram set custom_k2_init=9
             nvram commit
-
-            cat << 'CFILE' > /etc/storage/k2_quick.conf
-          BASE_SSID="AL-TAMAYUZ-NET"
-          DEV_NUM=""
-          UPLINK_MODE="wired"
-          UP_SSID=""
-          UP_PASS=""
-          UP_CH="36"
-          EN_2G="1"
-          EN_5G="1"
-          VLAN_2G="0"
-          VLAN_5G="0"
-          VLAN_ID="79"
-          CFILE
-
             mtd_storage.sh save 2>/dev/null
             reboot
             exit 0
@@ -856,7 +884,7 @@ jobs:
           killall udhcpc 2>/dev/null
           ifconfig br0 "$CUR_IP" netmask 255.255.255.0 up 2>/dev/null
 
-          # Apply real VLAN & WiFi bridge rules
+          # Apply real VLAN & WiFi bridge rules from NVRAM
           /usr/sbin/k2_apply_vlan.sh
 
           # Switch front LED from Red to solid Blue on K2 (PSG1218)
@@ -874,7 +902,6 @@ jobs:
           sudo cp k2_custom_init.sh squashfs-root/usr/sbin/k2_custom_init.sh
           sudo chmod 755 squashfs-root/usr/sbin/k2_custom_init.sh
 
-          # Inject trigger right at the top of mtd_storage.sh
           MTD_FILE=$(sudo find squashfs-root -name "mtd_storage.sh" | head -n 1)
           test -n "$MTD_FILE"
 
