@@ -1,4 +1,4 @@
-name: Build Custom Hiboy Padavan (100% English + Editable VLAN K2)
+name: Build Custom Hiboy Padavan (AL-TAMAYUZ-NET + Blue LED + EN + VLAN)
 
 on:
   workflow_dispatch:
@@ -42,7 +42,7 @@ jobs:
           unsquashfs -s orig_rootfs.sqsh | tee sqsh_info.txt
           sudo unsquashfs -d squashfs-root orig_rootfs.sqsh
 
-      - name: Inject English UI, MNDP & Editable VLAN Config
+      - name: Inject Real English UI, MNDP, Blue LED & Editable VLAN Config
         run: |
           set -e
 
@@ -53,80 +53,66 @@ jobs:
           sudo cp mndpd squashfs-root/usr/sbin/mndpd
           sudo chmod 755 squashfs-root/usr/sbin/mndpd
 
-          echo "=== 2) Force 100% English UI (Replace CN.dict with EN.dict) ==="
+          echo "=== 2) Force 100% Real English UI (Download official EN dict & overwrite all dicts) ==="
           sudo python3 - << 'EOF'
-          import glob, gzip, os, shutil, urllib.request
+          import gzip, os, urllib.request
 
-          all_dicts = glob.glob("squashfs-root/www/**/*.dict*", recursive=True)
-          print("Found dict files in firmware:", all_dicts)
+          hdr = urllib.request.urlopen("https://raw.githubusercontent.com/hanwckf/rt-n56u/master/trunk/user/www/dict/EN.header").read()
+          ftr = urllib.request.urlopen("https://raw.githubusercontent.com/hanwckf/rt-n56u/master/trunk/user/www/dict/EN.footer").read()
+          en_raw = (hdr + b"\n" + ftr).replace(b"ZVMODELVZ", b"PSG1218")
+          print(f"Downloaded official English dict: {len(en_raw)} bytes")
 
-          en_files = [p for p in all_dicts if os.path.basename(p).startswith("EN.dict")]
-          cn_files = [p for p in all_dicts if os.path.basename(p).startswith("CN.dict")]
+          found = []
+          for root, dirs, files in os.walk("squashfs-root", followlinks=False):
+              for fn in files:
+                  if ".dict" in fn:
+                      found.append(os.path.join(root, fn))
 
-          if en_files:
-              en_src = en_files[0]
-              dict_dir = os.path.dirname(en_src)
-              is_gz = en_src.endswith(".gz")
-              with open(en_src, "rb") as f:
-                  en_raw = gzip.decompress(f.read()) if is_gz else f.read()
-              print(f"Using existing English dict from firmware: {en_src}")
-          else:
-              dict_dir = os.path.dirname(cn_files[0]) if cn_files else "squashfs-root/www"
-              hdr = urllib.request.urlopen("https://raw.githubusercontent.com/hanwckf/rt-n56u/master/trunk/user/www/dict/EN.header").read()
-              ftr = urllib.request.urlopen("https://raw.githubusercontent.com/hanwckf/rt-n56u/master/trunk/user/www/dict/EN.footer").read()
-              en_raw = hdr + b"\n" + ftr
-              print("Downloaded official Padavan English dict (EN.header + EN.footer).")
+          print("Found dict files in firmware:", found)
+          assert found, "No .dict files found in squashfs-root!"
 
-          # Overwrite every CN.dict (or CN.dict.gz) with English content and remove other languages
-          targets = cn_files if cn_files else [os.path.join(dict_dir, "CN.dict")]
-          for t in targets:
-              if t.endswith(".gz"):
-                  with gzip.open(t, "wb") as f:
-                      f.write(en_raw)
-              else:
-                  with open(t, "wb") as f:
-                      f.write(en_raw)
-              print("Replaced with English:", t)
-
-          en_out = os.path.join(dict_dir, "EN.dict.gz" if targets[0].endswith(".gz") else "EN.dict")
-          if en_out.endswith(".gz"):
-              with gzip.open(en_out, "wb") as f:
-                  f.write(en_raw)
-          else:
-              with open(en_out, "wb") as f:
-                  f.write(en_raw)
-
-          for p in all_dicts:
+          for p in found:
               bn = os.path.basename(p)
-              if not bn.startswith("EN.dict") and not bn.startswith("CN.dict"):
+              if bn.startswith("EN.dict") or bn.startswith("CN.dict"):
+                  if p.endswith(".gz"):
+                      with gzip.open(p, "wb") as f:
+                          f.write(en_raw)
+                  else:
+                      with open(p, "wb") as f:
+                          f.write(en_raw)
+                  print("Overwritten with REAL English:", p)
+              else:
                   os.remove(p)
                   print("Removed unused dict:", p)
           EOF
 
-          echo "=== 3) Bake Default Config + Editable VLAN in Web UI Scripts ==="
+          echo "=== 3) Bake Default Config + AL-TAMAYUZ-NET + Blue LED + Editable VLAN ==="
           cat << 'SCRIPT' > k2_custom_init.sh
           #!/bin/sh
           export PATH=/sbin:/usr/sbin:/bin:/usr/bin
           sleep 25
 
-          if [ "$(nvram get custom_k2_init)" != "2" ]; then
+          if [ "$(nvram get custom_k2_init)" != "3" ]; then
             nvram set preferred_lang=EN
             nvram set sw_mode=3
             nvram set lan_ipaddr=10.0.1.254
             nvram set lan_netmask=255.255.255.0
             nvram set lan_proto_x=0
             nvram set dhcp_enable_x=0
+            nvram set rt_ssid="AL-TAMAYUZ-NET"
             nvram set rt_auth_mode=open
             nvram set rt_wep_x=0
             nvram set rt_crypto=aes
             nvram set rt_wpa_psk=""
+            nvram set wl_ssid="AL-TAMAYUZ-NET"
             nvram set wl_auth_mode=open
             nvram set wl_wep_x=0
             nvram set wl_crypto=aes
             nvram set wl_wpa_psk=""
             nvram set wl_channel=36
+            nvram set front_led_wan=3
             nvram set computer_name=K2-AP-254
-            nvram set custom_k2_init=2
+            nvram set custom_k2_init=3
             nvram commit
 
             # Place editable VLAN settings at the top of Web UI -> Customization -> Scripts -> Run After Router Started
@@ -154,6 +140,11 @@ jobs:
             reboot
             exit 0
           fi
+
+          # Switch front LED from Red to solid Blue on K2 (PSG1218)
+          mtk_gpio -d 8 1 2>/dev/null
+          mtk_gpio -d 11 0 2>/dev/null
+          mtk_gpio -d 10 1 2>/dev/null
 
           # Start MikroTik Neighbors (MNDP) on every boot
           killall mndpd 2>/dev/null
@@ -226,7 +217,7 @@ jobs:
           else:
               print("Kernel-only uImage header detected; keeping original header intact.")
 
-          out_name = "Hiboy-K2-PSG1218-10.0.1.254-EN-Custom.trx"
+          out_name = "Hiboy-K2-PSG1218-AL-TAMAYUZ-NET-Custom.trx"
           with open(out_name, "wb") as f:
               f.write(hdr)
               f.write(payload)
@@ -240,5 +231,5 @@ jobs:
       - name: Upload Ready Firmware (.trx)
         uses: actions/upload-artifact@v4
         with:
-          name: Hiboy-K2-PSG1218-10.0.1.254-EN-Custom
-          path: Hiboy-K2-PSG1218-10.0.1.254-EN-Custom.trx
+          name: Hiboy-K2-PSG1218-AL-TAMAYUZ-NET-Custom
+          path: Hiboy-K2-PSG1218-AL-TAMAYUZ-NET-Custom.trx
