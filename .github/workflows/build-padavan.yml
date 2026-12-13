@@ -15,7 +15,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y squashfs-tools u-boot-tools python3-pip xz-utils wget
-          python3 -m pip install --break-system-packages deep-translator
+          sudo python3 -m pip install --break-system-packages deep-translator
+          sudo python3 -c "import deep_translator; print('Translator OK')"
 
       - name: Download Working Hiboy Firmware & Toolchain
         run: |
