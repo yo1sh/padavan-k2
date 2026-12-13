@@ -137,7 +137,7 @@ jobs:
 
           echo "=== 2) 100% English UI + Strip Unused Menus + KT Logo + Calm Purple Theme ==="
           sudo python3 - << 'EOF'
-          import gzip, os, re, urllib.request
+          import gzip, os, urllib.request
 
           hdr = urllib.request.urlopen("https://raw.githubusercontent.com/hanwckf/rt-n56u/master/trunk/user/www/dict/EN.header").read()
           ftr = urllib.request.urlopen("https://raw.githubusercontent.com/hanwckf/rt-n56u/master/trunk/user/www/dict/EN.footer").read()
@@ -166,7 +166,6 @@ jobs:
                       else:
                           os.remove(p)
 
-          # Replace any leftover Chinese labels in JS/ASP with clean English
           cn_map = {
               "扩展功能": "Extensions",
               "搭建Web环境": "Web Server",
@@ -223,7 +222,6 @@ jobs:
           bar_js = """
           ;(function(){
             var ktSvg = '<svg width="32" height="32" viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#8b6bff"/><stop offset="100%" stop-color="#4c28d6"/></linearGradient></defs><rect width="40" height="40" rx="10" fill="url(#g)"/><text x="20" y="27" text-anchor="middle" fill="#ffffff" font-family="Segoe UI,Arial,sans-serif" font-weight="900" font-size="19" letter-spacing="1">KT</text></svg>';
-            var keepPages = ['index.asp','Wireless','LAN','OperationMode','System','Firmware','Main_LogStatus','Main_WStatus','Advanced_WMode','Advanced_WAdvanced','Advanced_BasicFirewall','device-map'];
             function isAllowed(href, txt){
               if(!href) return true;
               var h = href.toLowerCase();
@@ -238,7 +236,6 @@ jobs:
                 b.innerHTML = '<div id="kt-brand">' + ktSvg + '<span>KT Wireless AP — MikroTik Bridge</span></div><a id="kt-quick-btn" href="http://' + location.hostname + ':88">⚡ KT Quick Setup</a>';
                 document.body.insertBefore(b, document.body.firstChild);
               }
-              // Clean unused & Chinese sidebar items
               var links = document.querySelectorAll('#mainMenu a, .nav-list a, #tabMenu a');
               for(var i=0; i<links.length; i++){
                 var a = links[i];
@@ -249,7 +246,6 @@ jobs:
                   if(li) li.style.display = 'none';
                 }
               }
-              // Replace copyright footer
               var f = document.getElementById('footer') || document.querySelector('.footer');
               if(f){
                 f.innerHTML = '<div id="kt-footer" dir="rtl">تم التعديل بواسطة ابن اليمن أبو مازن</div>';
@@ -301,7 +297,7 @@ jobs:
           #!/bin/sh
           export PATH=/sbin:/usr/sbin:/bin:/usr/bin
           CONF="/etc/storage/k2_quick.conf"
-          VLAN_MODE="bridge"
+          VLAN_MODE="none"
           VLAN_IF="eth2"
           VLAN_ID="79"
           [ -f "$CONF" ] && . "$CONF"
@@ -353,7 +349,7 @@ jobs:
 
           BASE_SSID="AL-TAMAYUZ-NET"
           DEV_NUM=""
-          VLAN_MODE="bridge"
+          VLAN_MODE="none"
           VLAN_IF="eth2"
           VLAN_ID="79"
           [ -f /etc/storage/k2_quick.conf ] && . /etc/storage/k2_quick.conf
@@ -366,7 +362,6 @@ jobs:
 
           sel() { [ "$1" = "$2" ] && echo "selected"; }
 
-          # Collect connected devices from ARP & bridge table
           CLIENTS_HTML=""
           COUNT=0
           if [ -f /proc/net/arp ]; then
@@ -427,13 +422,13 @@ jobs:
                 <svg width="42" height="42" viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#9b7fff"/><stop offset="100%" stop-color="#4c28d6"/></linearGradient></defs><rect width="40" height="40" rx="11" fill="url(#g)"/><text x="20" y="27" text-anchor="middle" fill="#fff" font-family="Segoe UI,Arial,sans-serif" font-weight="900" font-size="19" letter-spacing="1">KT</text></svg>
                 <div>
                   <h1>KT Quick Setup</h1>
-                  <p>MikroTik AP Bridge • Pure VLAN / LAN • No DHCP • No NAT</p>
+                  <p>MikroTik AP Bridge • Static IP • No DHCP • No NAT</p>
                 </div>
               </div>
               <div class="badges">
+                <span class="badge ok">STATIC IP: $IP</span>
                 <span class="badge ok">DHCP: OFF</span>
                 <span class="badge ok">NAT: OFF</span>
-                <span class="badge">MODE: AP BRIDGE</span>
                 <span class="badge">CLIENTS: $COUNT</span>
               </div>
               <form method="GET" action="/apply">
@@ -451,7 +446,7 @@ jobs:
                 </div>
                 <div class="row">
                   <div class="g">
-                    <label>Device IP Address</label>
+                    <label>Static IP Address</label>
                     <input name="ip" value="$IP" required>
                   </div>
                   <div class="g">
@@ -538,7 +533,7 @@ jobs:
           [ -z "$BASE_SSID" ] && BASE_SSID="AL-TAMAYUZ-NET"
           [ -z "$IP" ] && IP="10.0.1.254"
           [ -z "$RADIOS" ] && RADIOS="both"
-          [ -z "$VLAN_MODE" ] && VLAN_MODE="bridge"
+          [ -z "$VLAN_MODE" ] && VLAN_MODE="none"
           [ -z "$VLAN_IF" ] && VLAN_IF="eth2"
 
           if [ -n "$DEV_NUM" ]; then
@@ -549,11 +544,11 @@ jobs:
             [ -z "$NAME" ] && NAME="KT-254"
           fi
 
-          # Always AP Bridge, NO DHCP, NO NAT (MikroTik only)
+          # Always AP Bridge, STATIC IP (lan_proto_x=1), NO DHCP, NO NAT
           nvram set computer_name="$NAME"
+          nvram set lan_proto_x=1
           nvram set lan_ipaddr="$IP"
           nvram set lan_netmask="255.255.255.0"
-          nvram set lan_proto_x=0
           nvram set dhcp_enable_x=0
           nvram set sw_mode=3
           nvram set wan_nat_x=0
@@ -596,7 +591,7 @@ jobs:
           <body><div class="box">
             <h2>Settings Saved Successfully</h2>
             <p>Rebooting router now... Please wait 40 seconds.</p>
-            <p><b>IP:</b> $IP<br><b>Wi-Fi:</b> ${FULL_BASE}-2G / ${FULL_BASE}-5G<br><b>VLAN:</b> $VLAN_MODE (ID: $VLAN_ID on $VLAN_IF)</p>
+            <p><b>Static IP:</b> $IP<br><b>Wi-Fi:</b> ${FULL_BASE}-2G / ${FULL_BASE}-5G<br><b>VLAN:</b> $VLAN_MODE (ID: $VLAN_ID on $VLAN_IF)</p>
             <a href="http://$IP:88">KT Quick Setup</a>
             <a href="http://$IP">Full Settings</a>
             <p dir="rtl" style="margin-top:18px;font-size:13px;color:#3c227a"><b>تم التعديل بواسطة ابن اليمن أبو مازن</b></p>
@@ -614,14 +609,14 @@ jobs:
           export PATH=/sbin:/usr/sbin:/bin:/usr/bin
           sleep 25
 
-          if [ "$(nvram get custom_k2_init)" != "5" ]; then
+          if [ "$(nvram get custom_k2_init)" != "6" ]; then
             nvram set preferred_lang=EN
             nvram set sw_mode=3
             nvram set wan_nat_x=0
             nvram set fw_enable_x=0
+            nvram set lan_proto_x=1
             nvram set lan_ipaddr=10.0.1.254
             nvram set lan_netmask=255.255.255.0
-            nvram set lan_proto_x=0
             nvram set dhcp_enable_x=0
             nvram set rt_ssid="AL-TAMAYUZ-NET-2G"
             nvram set rt_auth_mode=open
@@ -638,13 +633,13 @@ jobs:
             nvram set wl_channel=36
             nvram set front_led_wan=3
             nvram set computer_name=KT-254
-            nvram set custom_k2_init=5
+            nvram set custom_k2_init=6
             nvram commit
 
             cat << 'CFILE' > /etc/storage/k2_quick.conf
           BASE_SSID="AL-TAMAYUZ-NET"
           DEV_NUM=""
-          VLAN_MODE="bridge"
+          VLAN_MODE="none"
           VLAN_IF="eth2"
           VLAN_ID="79"
           CFILE
@@ -653,6 +648,12 @@ jobs:
             reboot
             exit 0
           fi
+
+          # Enforce static IP on br0 and kill any DHCP client
+          CUR_IP=$(nvram get lan_ipaddr)
+          [ -z "$CUR_IP" ] && CUR_IP="10.0.1.254"
+          killall udhcpc 2>/dev/null
+          ifconfig br0 "$CUR_IP" netmask 255.255.255.0 up 2>/dev/null
 
           # Apply VLAN & WiFi bridge rules
           /usr/sbin/k2_apply_vlan.sh
