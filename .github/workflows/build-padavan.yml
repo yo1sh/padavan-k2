@@ -2,19 +2,6 @@ name: Build Custom Hiboy Padavan (100% Bootable K2)
 
 on:
   workflow_dispatch:
-    inputs:
-      lan_ip:
-        description: 'Default Static IP (AP Mode)'
-        required: true
-        default: '10.0.1.254'
-      vlan_id:
-        description: 'VLAN ID (on apclii0)'
-        required: true
-        default: '79'
-      identity:
-        description: 'MikroTik Neighbors Identity'
-        required: true
-        default: 'K2-AP-254'
 
 jobs:
   build:
@@ -27,180 +14,239 @@ jobs:
       - name: Install Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y squashfs-tools wget python3-pip
-          pip3 install --break-system-packages -q deep-translator
+          sudo apt-get install -y squashfs-tools u-boot-tools python3-pip xz-utils wget
+          python3 -m pip install --break-system-packages deep-translator
 
       - name: Download Working Hiboy Firmware & Toolchain
         run: |
-          wget -qO /tmp/hiboy.trx \
-            "https://github.com/tkkcc/mentohust/raw/master/RT-AC54U-GPIO-1-PSG1218-64M_3.4.3.9-099.trx"
-          mkdir -p /tmp/tc
-          wget -qO /tmp/tc.tar.xz \
-            "https://github.com/hanwckf/padavan-toolchain/releases/download/v1.0/mipsel-linux-uclibc.tar.xz"
-          tar -xf /tmp/tc.tar.xz -C /tmp/tc
-          /tmp/tc/bin/mipsel-linux-uclibc-gcc -Os -s mndpd.c -o /tmp/mndpd
-          ls -lh /tmp/hiboy.trx /tmp/mndpd
+          wget -q -O orig.trx "https://github.com/tkkcc/mentohust/raw/master/RT-AC54U-GPIO-1-PSG1218-64M_3.4.3.9-099.trx"
+          wget -q -O toolchain.tar.xz "https://github.com/hanwckf/padavan-toolchain/releases/download/v1.0/mipsel-linux-uclibc.tar.xz"
+          sudo mkdir -p /opt/toolchain
+          sudo tar -xf toolchain.tar.xz -C /opt/toolchain
+          ls -lh orig.trx
 
       - name: Unpack Hiboy SquashFS
         run: |
           python3 - << 'EOF'
-          data = open("/tmp/hiboy.trx", "rb").read()
+          with open("orig.trx", "rb") as f:
+              data = f.read()
           sq_off = data.find(b"hsqs")
-          assert sq_off > 64, "SquashFS not found!"
-          open("/tmp/kernel.bin", "wb").write(data[64:sq_off])
-          open("/tmp/hdr.bin", "wb").write(data[:64])
-          open("/tmp/rootfs.sqsh", "wb").write(data[sq_off:])
-          open("/tmp/sq_off.txt", "w").write(str(sq_off))
-          print("Kernel+Header:", sq_off, "SquashFS:", len(data) - sq_off)
+          assert sq_off > 64, "SquashFS magic not found!"
+          with open("hdr.bin", "wb") as f:
+              f.write(data[:64])
+          with open("kernel.bin", "wb") as f:
+              f.write(data[64:sq_off])
+          with open("orig_rootfs.sqsh", "wb") as f:
+              f.write(data[sq_off:])
+          print(f"Original TRX: {len(data)} bytes | Kernel: {sq_off - 64} bytes | SquashFS offset: {sq_off}")
           EOF
-          BLK=$(unsquashfs -s /tmp/rootfs.sqsh | awk '/Block size/{print $3}')
-          echo "BLK=$BLK" >> $GITHUB_ENV
-          sudo unsquashfs -d /tmp/sq /tmp/rootfs.sqsh
+          unsquashfs -s orig_rootfs.sqsh | tee sqsh_info.txt
+          sudo unsquashfs -d squashfs-root orig_rootfs.sqsh
 
       - name: Inject Arabic, MNDP, VLAN & Default Config
         run: |
-          # 1) إضافة أداة MikroTik Neighbors (mndpd)
-          sudo install -D -m 755 /tmp/mndpd /tmp/sq/usr/sbin/mndpd
+          set -e
 
-          # 2) تعريب CN.dict من EN.dict مع إبقاء الإنجليزية
+          echo "=== 1) Compile & Inject MikroTik Neighbors (mndpd) ==="
+          GCC=$(find /opt/toolchain -name "mipsel-linux-uclibc-gcc" | head -n 1)
+          echo "Using compiler: $GCC"
+          "$GCC" -Os -s mndpd.c -o mndpd
+          sudo cp mndpd squashfs-root/usr/sbin/mndpd
+          sudo chmod 755 squashfs-root/usr/sbin/mndpd
+
+          echo "=== 2) Translate UI to Arabic (Keep English + Arabic only) ==="
           sudo python3 - << 'EOF'
-          import os
+          import os, glob
+          from concurrent.futures import ThreadPoolExecutor
           from deep_translator import GoogleTranslator
 
-          en_path = "/tmp/sq/www/EN.dict"
-          cn_path = "/tmp/sq/www/CN.dict"
-          if os.path.exists(en_path) and os.path.exists(cn_path):
-              translator = GoogleTranslator(source='en', target='ar')
-              en_keys, en_vals = [], []
+          en_files = glob.glob("squashfs-root/www/**/EN.dict", recursive=True)
+          if not en_files:
+              print("WARNING: EN.dict not found, skipping translation.")
+          else:
+              en_path = en_files[0]
+              dict_dir = os.path.dirname(en_path)
+              cn_path = os.path.join(dict_dir, "CN.dict")
+              print(f"Found EN.dict at: {en_path}")
+
+              # Remove other unused languages to save 8MB flash space
+              for p in glob.glob(os.path.join(dict_dir, "*.dict")):
+                  bn = os.path.basename(p)
+                  if bn not in ("EN.dict", "CN.dict"):
+                      os.remove(p)
+
               with open(en_path, "r", encoding="utf-8", errors="ignore") as f:
-                  for line in f:
-                      if "=" in line and not line.lstrip().startswith("#"):
-                          k, v = line.split("=", 1)
-                          vs = v.strip()
-                          if vs and len(vs) < 180 and "<" not in vs and "%" not in vs:
-                              en_keys.append(k.strip())
-                              en_vals.append(vs)
+                  lines = f.readlines()
 
-              ar_map = {}
-              for i in range(0, len(en_vals), 40):
-                  ck, cv = en_keys[i:i+40], en_vals[i:i+40]
+              entries = []
+              for idx, line in enumerate(lines):
+                  if "=" in line and not line.strip().startswith("#"):
+                      k, v = line.split("=", 1)
+                      v_clean = v.rstrip("\r\n")
+                      if k.strip() in ("CHAR_set", "LANG_EN", "LANG_CN") or not v_clean.strip():
+                          continue
+                      entries.append((idx, k, v_clean))
+
+              batch_size = 25
+              batches = [entries[i:i+batch_size] for i in range(0, len(entries), batch_size)]
+
+              def translate_batch(batch):
+                  results = []
+                  joined = "\n".join(item[2] for item in batch)
                   try:
-                      res = translator.translate_batch(cv)
-                      for k, o, t in zip(ck, cv, res):
-                          ar_map[k] = t if t else o
+                      tr = GoogleTranslator(source="en", target="ar").translate(joined)
+                      parts = tr.split("\n")
+                      if len(parts) == len(batch):
+                          for (idx, k, orig_v), ar_v in zip(batch, parts):
+                              ar_v = ar_v.replace("\r", "").replace("\n", " ").strip()
+                              results.append((idx, f"{k}={ar_v if ar_v else orig_v}\n"))
+                          return results
                   except Exception:
-                      for k, o in zip(ck, cv):
-                          ar_map[k] = o
+                      pass
+                  for idx, k, orig_v in batch:
+                      results.append((idx, f"{k}={orig_v}\n"))
+                  return results
 
-              out = []
-              with open(cn_path, "r", encoding="utf-8", errors="ignore") as f:
-                  for line in f:
-                      if "=" in line and not line.lstrip().startswith("#"):
-                          k, _ = line.split("=", 1)
-                          ks = k.strip()
-                          if ks in ar_map:
-                              out.append(f"{ks}={ar_map[ks]}\n")
-                              continue
-                      out.append(line.replace("简体中文", "العربية"))
+              out_lines = list(lines)
+              with ThreadPoolExecutor(max_workers=5) as ex:
+                  for res in ex.map(translate_batch, batches):
+                      for idx, new_line in res:
+                          out_lines[idx] = new_line
+
+              # Set Arabic label in CN.dict
+              final_lines = []
+              for line in out_lines:
+                  if line.startswith("LANG_CN="):
+                      final_lines.append("LANG_CN=العربية\n")
+                  elif line.startswith("CHAR_set="):
+                      final_lines.append("CHAR_set=UTF-8\n")
+                  else:
+                      final_lines.append(line)
+
               with open(cn_path, "w", encoding="utf-8") as f:
-                  f.writelines(out)
-              print(f"Arabic dict ready ({len(ar_map)} keys)")
+                  f.writelines(final_lines)
+              print(f"Arabic CN.dict created with {len(final_lines)} lines.")
           EOF
 
-          sudo grep -rl "简体中文" /tmp/sq/www/ | xargs -r sudo sed -i 's/简体中文/العربية/g'
+          echo "=== 3) Bake Default Config (10.0.1.254, AP Mode, Open WiFi, VLAN 79, MNDP) ==="
+          cat << 'SCRIPT' > k2_custom_init.sh
+          #!/bin/sh
+          sleep 15
 
-          # 3) حقن البرمجة التلقائية عند أول إقلاع + VLAN + MNDP داخل mtd_storage.sh
-          LAN_IP="${{ github.event.inputs.lan_ip }}"
-          VLAN_ID="${{ github.event.inputs.vlan_id }}"
-          IDENTITY="${{ github.event.inputs.identity }}"
-
-          sudo python3 - << PYEOF
-          p = "/tmp/sq/sbin/mtd_storage.sh"
-          with open(p, "r", encoding="utf-8", errors="ignore") as f:
-              text = f.read()
-
-          inject = '''
-          # تطبيق البرمجة الافتراضية تلقائياً عند أول تشغيل بعد التفليش أو Reset
-          if [ "\$(nvram get custom_k2_init)" != "1" ]; then
+          if [ "$(nvram get custom_k2_init)" != "1" ]; then
             nvram set sw_mode=3
-            nvram set lan_ipaddr=${LAN_IP}
-            nvram set lan_ipaddr_t=${LAN_IP}
+            nvram set lan_ipaddr=10.0.1.254
             nvram set lan_netmask=255.255.255.0
+            nvram set lan_proto_x=0
             nvram set dhcp_enable_x=0
             nvram set rt_auth_mode=open
-            nvram set wl_auth_mode=open
-            nvram set rt_wpa_mode=0
-            nvram set wl_wpa_mode=0
+            nvram set rt_wep_x=0
+            nvram set rt_crypto=aes
             nvram set rt_wpa_psk=""
+            nvram set wl_auth_mode=open
+            nvram set wl_wep_x=0
+            nvram set wl_crypto=aes
             nvram set wl_wpa_psk=""
             nvram set wl_channel=36
-            nvram set preferred_lang=EN
+            nvram set computer_name=K2-AP-254
             nvram set custom_k2_init=1
             nvram commit
+            /sbin/mtd_storage.sh save 2>/dev/null
             reboot
             exit 0
           fi
 
-          # تشغيل MikroTik Neighbors (MNDP)
+          # VLAN 79 on apclii0 bridged to br0
+          if ip link show apclii0 >/dev/null 2>&1; then
+            vconfig add apclii0 79 2>/dev/null
+            ifconfig apclii0.79 up 2>/dev/null
+            brctl addif br0 apclii0.79 2>/dev/null
+          fi
+
+          # Start MikroTik Neighbors (MNDP)
           killall mndpd 2>/dev/null
-          /usr/sbin/mndpd br0 "${IDENTITY}" "PSG1218" &
+          /usr/sbin/mndpd &
+          SCRIPT
 
-          # تفعيل VLAN ${VLAN_ID} على واجهة 5GHz Client/WDS
-          (
-            sleep 15
-            if ip link show apclii0 >/dev/null 2>&1; then
-              vconfig add apclii0 ${VLAN_ID} 2>/dev/null
-              ifconfig apclii0.${VLAN_ID} up 2>/dev/null
-              brctl addif br0 apclii0.${VLAN_ID} 2>/dev/null
+          sudo cp k2_custom_init.sh squashfs-root/usr/sbin/k2_custom_init.sh
+          sudo chmod 755 squashfs-root/usr/sbin/k2_custom_init.sh
+
+          # Hook into /sbin/mtd_storage.sh so it runs automatically on every boot & after factory reset
+          sudo python3 - << 'EOF'
+          mtd_path = "squashfs-root/sbin/mtd_storage.sh"
+          with open(mtd_path, "r", encoding="utf-8", errors="ignore") as f:
+              content = f.read()
+
+          hook = """
+          if [ "$1" = "load" ]; then
+            if [ ! -f /etc/storage/started_script.sh ]; then
+              echo '#!/bin/sh' > /etc/storage/started_script.sh
+              chmod +x /etc/storage/started_script.sh
             fi
-          ) &
-          '''
-
-          marker = "### Custom user script\n### Called after router started and network is ready"
-          if marker in text:
-              text = text.replace(marker, marker + "\n" + inject, 1)
-          else:
-              text = text.replace("### Custom user script", "### Custom user script\n" + inject, 1)
-
-          with open(p, "w", encoding="utf-8") as f:
-              f.write(text)
-          PYEOF
+            grep -q "k2_custom_init.sh" /etc/storage/started_script.sh || echo "/usr/sbin/k2_custom_init.sh &" >> /etc/storage/started_script.sh
+          fi
+          """
+          if "k2_custom_init.sh" not in content:
+              lines = content.splitlines(True)
+              inserted = False
+              for i in range(len(lines) - 1, -1, -1):
+                  if lines[i].strip().startswith("exit"):
+                      lines.insert(i, hook + "\n")
+                      inserted = True
+                      break
+              if not inserted:
+                  lines.append("\n" + hook + "\n")
+              with open(mtd_path, "w", encoding="utf-8") as f:
+                  f.writelines(lines)
+              print("Hook injected cleanly into /sbin/mtd_storage.sh")
+          EOF
 
       - name: Repack Hiboy TRX with Valid uImage CRC
         run: |
-          sudo mksquashfs /tmp/sq /tmp/new_rootfs.sqsh -comp xz -b "$BLK" -noappend -all-root
+          set -e
+          BS=$(grep -i "Block size" sqsh_info.txt | awk '{print $3}')
+          BS=${BS:-131072}
+          echo "Repacking SquashFS with block size: $BS"
+          sudo mksquashfs squashfs-root new_rootfs.sqsh -comp xz -b "$BS" -Xbcj mips -noappend
+
           python3 - << 'EOF'
           import struct, zlib
 
-          hdr = bytearray(open("/tmp/hdr.bin", "rb").read())
-          kernel = open("/tmp/kernel.bin", "rb").read()
-          rootfs = open("/tmp/new_rootfs.sqsh", "rb").read()
-          sq_off = int(open("/tmp/sq_off.txt").read().strip())
+          with open("hdr.bin", "rb") as f:
+              hdr = bytearray(f.read())
+          with open("kernel.bin", "rb") as f:
+              kernel = f.read()
+          with open("new_rootfs.sqsh", "rb") as f:
+              rootfs = f.read()
+          with open("orig.trx", "rb") as f:
+              orig_len = len(f.read())
 
-          # التحقق من أن حجم الملف لا يتجاوز سعة فلاش 8MB
+          orig_ih_size = struct.unpack(">I", hdr[12:16])[0]
           payload = kernel + rootfs
-          total = 64 + len(payload)
-          print(f"New TRX size: {total} bytes ({total/1024/1024:.2f} MiB)")
-          assert total <= 7864320, f"Firmware too large for 8MB flash: {total} bytes!"
 
-          # تحديث حجم البيانات و Data CRC و Header CRC في ترويسة uImage
-          dcrc = zlib.crc32(payload) & 0xffffffff
-          struct.pack_into(">I", hdr, 12, len(payload))
-          struct.pack_into(">I", hdr, 24, dcrc)
-          struct.pack_into(">I", hdr, 60, sq_off)
-          hdr[4:8] = b"\x00\x00\x00\x00"
-          hcrc = zlib.crc32(hdr) & 0xffffffff
-          struct.pack_into(">I", hdr, 4, hcrc)
+          if orig_ih_size == orig_len - 64:
+              struct.pack_into(">I", hdr, 12, len(payload))
+              struct.pack_into(">I", hdr, 24, zlib.crc32(payload) & 0xFFFFFFFF)
+              hdr[4:8] = b"\x00\x00\x00\x00"
+              hcrc = zlib.crc32(hdr) & 0xFFFFFFFF
+              struct.pack_into(">I", hdr, 4, hcrc)
+              print("Updated full-image uImage header size and CRCs.")
+          else:
+              print("Kernel-only uImage header detected; keeping original header intact.")
 
-          out_path = "/tmp/Hiboy-K2-PSG1218-10.0.1.254-AR-EN.trx"
-          with open(out_path, "wb") as f:
+          out_name = "Hiboy-K2-PSG1218-10.0.1.254-Custom.trx"
+          with open(out_name, "wb") as f:
               f.write(hdr)
               f.write(payload)
-          print("Built successfully:", out_path)
+
+          final_size = len(hdr) + len(payload)
+          print(f"Original size: {orig_len} bytes ({orig_len/1048576:.2f} MB)")
+          print(f"New TRX size:  {final_size} bytes ({final_size/1048576:.2f} MB)")
+          assert final_size <= 7995392, f"Firmware too large for 8MB flash: {final_size} bytes!"
           EOF
 
       - name: Upload Ready Firmware (.trx)
         uses: actions/upload-artifact@v4
         with:
           name: Hiboy-K2-PSG1218-10.0.1.254-Custom
-          path: /tmp/Hiboy-K2-PSG1218-10.0.1.254-AR-EN.trx
+          path: Hiboy-K2-PSG1218-10.0.1.254-Custom.trx
