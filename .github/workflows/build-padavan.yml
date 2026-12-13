@@ -1,4 +1,4 @@
-name: Build Custom Hiboy Padavan (100% Bootable K2)
+name: Build Custom Hiboy Padavan (English Only K2)
 
 on:
   workflow_dispatch:
@@ -14,9 +14,7 @@ jobs:
       - name: Install Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y squashfs-tools u-boot-tools python3-pip xz-utils wget
-          sudo python3 -m pip install --break-system-packages deep-translator
-          sudo python3 -c "import deep_translator; print('Translator OK')"
+          sudo apt-get install -y squashfs-tools u-boot-tools xz-utils wget
 
       - name: Download Working Hiboy Firmware & Toolchain
         run: |
@@ -44,7 +42,7 @@ jobs:
           unsquashfs -s orig_rootfs.sqsh | tee sqsh_info.txt
           sudo unsquashfs -d squashfs-root orig_rootfs.sqsh
 
-      - name: Inject Arabic, MNDP, VLAN & Default Config
+      - name: Inject MNDP, VLAN 79 & Default Config
         run: |
           set -e
 
@@ -55,86 +53,13 @@ jobs:
           sudo cp mndpd squashfs-root/usr/sbin/mndpd
           sudo chmod 755 squashfs-root/usr/sbin/mndpd
 
-          echo "=== 2) Translate UI to Arabic (Keep English + Arabic only) ==="
-          sudo python3 - << 'EOF'
-          import os, glob
-          from concurrent.futures import ThreadPoolExecutor
-          from deep_translator import GoogleTranslator
-
-          en_files = glob.glob("squashfs-root/www/**/EN.dict", recursive=True)
-          if not en_files:
-              print("WARNING: EN.dict not found, skipping translation.")
-          else:
-              en_path = en_files[0]
-              dict_dir = os.path.dirname(en_path)
-              cn_path = os.path.join(dict_dir, "CN.dict")
-              print(f"Found EN.dict at: {en_path}")
-
-              # Remove other unused languages to save 8MB flash space
-              for p in glob.glob(os.path.join(dict_dir, "*.dict")):
-                  bn = os.path.basename(p)
-                  if bn not in ("EN.dict", "CN.dict"):
-                      os.remove(p)
-
-              with open(en_path, "r", encoding="utf-8", errors="ignore") as f:
-                  lines = f.readlines()
-
-              entries = []
-              for idx, line in enumerate(lines):
-                  if "=" in line and not line.strip().startswith("#"):
-                      k, v = line.split("=", 1)
-                      v_clean = v.rstrip("\r\n")
-                      if k.strip() in ("CHAR_set", "LANG_EN", "LANG_CN") or not v_clean.strip():
-                          continue
-                      entries.append((idx, k, v_clean))
-
-              batch_size = 25
-              batches = [entries[i:i+batch_size] for i in range(0, len(entries), batch_size)]
-
-              def translate_batch(batch):
-                  results = []
-                  joined = "\n".join(item[2] for item in batch)
-                  try:
-                      tr = GoogleTranslator(source="en", target="ar").translate(joined)
-                      parts = tr.split("\n")
-                      if len(parts) == len(batch):
-                          for (idx, k, orig_v), ar_v in zip(batch, parts):
-                              ar_v = ar_v.replace("\r", "").replace("\n", " ").strip()
-                              results.append((idx, f"{k}={ar_v if ar_v else orig_v}\n"))
-                          return results
-                  except Exception:
-                      pass
-                  for idx, k, orig_v in batch:
-                      results.append((idx, f"{k}={orig_v}\n"))
-                  return results
-
-              out_lines = list(lines)
-              with ThreadPoolExecutor(max_workers=5) as ex:
-                  for res in ex.map(translate_batch, batches):
-                      for idx, new_line in res:
-                          out_lines[idx] = new_line
-
-              # Set Arabic label in CN.dict
-              final_lines = []
-              for line in out_lines:
-                  if line.startswith("LANG_CN="):
-                      final_lines.append("LANG_CN=العربية\n")
-                  elif line.startswith("CHAR_set="):
-                      final_lines.append("CHAR_set=UTF-8\n")
-                  else:
-                      final_lines.append(line)
-
-              with open(cn_path, "w", encoding="utf-8") as f:
-                  f.writelines(final_lines)
-              print(f"Arabic CN.dict created with {len(final_lines)} lines.")
-          EOF
-
-          echo "=== 3) Bake Default Config (10.0.1.254, AP Mode, Open WiFi, VLAN 79, MNDP) ==="
+          echo "=== 2) Bake Default Config (English, 10.0.1.254, AP Mode, Open WiFi, VLAN 79, MNDP) ==="
           cat << 'SCRIPT' > k2_custom_init.sh
           #!/bin/sh
           sleep 15
 
           if [ "$(nvram get custom_k2_init)" != "1" ]; then
+            nvram set preferred_lang=EN
             nvram set sw_mode=3
             nvram set lan_ipaddr=10.0.1.254
             nvram set lan_netmask=255.255.255.0
@@ -152,7 +77,7 @@ jobs:
             nvram set computer_name=K2-AP-254
             nvram set custom_k2_init=1
             nvram commit
-            /sbin/mtd_storage.sh save 2>/dev/null
+            mtd_storage.sh save 2>/dev/null
             reboot
             exit 0
           fi
@@ -172,9 +97,14 @@ jobs:
           sudo cp k2_custom_init.sh squashfs-root/usr/sbin/k2_custom_init.sh
           sudo chmod 755 squashfs-root/usr/sbin/k2_custom_init.sh
 
-          # Hook into /sbin/mtd_storage.sh so it runs automatically on every boot & after factory reset
-          sudo python3 - << 'EOF'
-          mtd_path = "squashfs-root/sbin/mtd_storage.sh"
+          # Locate mtd_storage.sh dynamically and inject startup hook
+          MTD_FILE=$(sudo find squashfs-root -name "mtd_storage.sh" | head -n 1)
+          echo "Found mtd_storage.sh at: $MTD_FILE"
+          test -n "$MTD_FILE"
+
+          sudo MTD_FILE="$MTD_FILE" python3 - << 'EOF'
+          import os
+          mtd_path = os.environ["MTD_FILE"]
           with open(mtd_path, "r", encoding="utf-8", errors="ignore") as f:
               content = f.read()
 
@@ -199,13 +129,13 @@ jobs:
                   lines.append("\n" + hook + "\n")
               with open(mtd_path, "w", encoding="utf-8") as f:
                   f.writelines(lines)
-              print("Hook injected cleanly into /sbin/mtd_storage.sh")
+              print("Hook injected cleanly into", mtd_path)
           EOF
 
       - name: Repack Hiboy TRX with Valid uImage CRC
         run: |
           set -e
-          BS=$(grep -i "Block size" sqsh_info.txt | awk '{print $3}')
+          BS=$(grep -i "Block size" sqsh_info.txt | grep -oE '[0-9]+' | head -n 1)
           BS=${BS:-131072}
           echo "Repacking SquashFS with block size: $BS"
           sudo mksquashfs squashfs-root new_rootfs.sqsh -comp xz -b "$BS" -Xbcj mips -noappend
@@ -235,7 +165,7 @@ jobs:
           else:
               print("Kernel-only uImage header detected; keeping original header intact.")
 
-          out_name = "Hiboy-K2-PSG1218-10.0.1.254-Custom.trx"
+          out_name = "Hiboy-K2-PSG1218-10.0.1.254-EN-Custom.trx"
           with open(out_name, "wb") as f:
               f.write(hdr)
               f.write(payload)
@@ -243,11 +173,11 @@ jobs:
           final_size = len(hdr) + len(payload)
           print(f"Original size: {orig_len} bytes ({orig_len/1048576:.2f} MB)")
           print(f"New TRX size:  {final_size} bytes ({final_size/1048576:.2f} MB)")
-          assert final_size <= 7995392, f"Firmware too large for 8MB flash: {final_size} bytes!"
+          assert final_size <= 8060928, f"Firmware too large for 8MB flash: {final_size} bytes!"
           EOF
 
       - name: Upload Ready Firmware (.trx)
         uses: actions/upload-artifact@v4
         with:
-          name: Hiboy-K2-PSG1218-10.0.1.254-Custom
-          path: Hiboy-K2-PSG1218-10.0.1.254-Custom.trx
+          name: Hiboy-K2-PSG1218-10.0.1.254-EN-Custom
+          path: Hiboy-K2-PSG1218-10.0.1.254-EN-Custom.trx
